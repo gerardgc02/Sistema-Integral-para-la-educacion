@@ -178,6 +178,12 @@
         desc: "Asignación de días, horas, salones y laboratorios para los grupos.",
         allowedLevels: [3, 4]
       },
+      { 
+        id: "MOD_STADISTICS_MGMT",
+        title: "Estadistica",
+        desc: "datos estadisticos de la escuela",
+        allowedLevels: [3,4]
+      },
     ];
 
     /** @brief Contenedor DOM de la cuadrícula de módulos. */
@@ -274,6 +280,8 @@
         window.location.href = "manage_subjects.html";
       } else if (moduleId === "MOD_SCHEDULE_MGMT") {
         window.location.href = "manage_schedules.html";
+      } else{
+        window.location.href = "work_in_progress.html";      
       }
     };
 
