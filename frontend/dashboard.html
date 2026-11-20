@@ -5,29 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Panel de Control - Sistema RBAC</title>
   <link rel="stylesheet" href="css/styles.css">
-  <style>
-    /**
-     * @brief Estilo auxiliar para el botón de alternancia de tema claro/oscuro en el dashboard.
-     */
-    .btn-theme {
-      background: transparent;
-      border: 1px solid var(--border);
-      color: var(--text-main);
-      padding: 8px 14px;
-      border-radius: 6px;
-      cursor: pointer;
-      transition: background 0.2s;
-    }
-    .btn-theme:hover {
-      border-color: var(--accent);
-      background: var(--bg-input);
-    }
-  </style>
 </head>
 <body>
-  <!-- /** @brief Contenedor principal del panel de control RBAC. */ -->
+
   <div class="dashboard">
-    <!-- /** @brief Barra superior con información de sesión, insignia de rol y controles globales. */ -->
     <header class="topbar">
       <div class="user-meta">
         <div>
@@ -38,263 +19,22 @@
       </div>
 
       <div class="controls">
-        <button id="theme-toggle-btn" class="btn-theme">🌓 Tema</button>
-        <button id="logout-btn" class="btn-logout">Cerrar Sesión</button>
+        <button id="theme-toggle-btn" class="btn-theme" type="button">🌓 Tema</button>
+        <button id="logout-btn" class="btn-logout" type="button">Cerrar Sesión</button>
       </div>
     </header>
 
-    <!-- /** @brief Contenedor donde se renderizan dinámicamente las tarjetas de módulos permitidos. */ -->
     <div id="modules-container" class="modules-grid"></div>
 
-    <!-- /** @brief Consola de eventos del sistema para trazabilidad visual en el cliente. */ -->
     <div class="console-log" id="system-console">
       [SYS] Esperando interacción...
     </div>
   </div>
 
-  <!-- /** @brief Módulo externo encargado de sesión, roles (ROLE_META), requireAuth() y logoutUser(). */ -->
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
   <script src="js/auth.js"></script>
-  <script>
-    /**
-     * @file dashboard.html
-     * @brief Panel principal dinámico filtrado por rol (RBAC) para el Sistema Escolar.
-     * @details Aplica el tema persistido en `localStorage`, valida la sesión activa,
-     *          filtra los módulos según `currentSession.level` y redirige a las vistas correspondientes.
-     */
-
-    /**
-     * @defgroup theme_management Gestión de Tema Claro / Oscuro
-     * @{
-     */
-
-    /** @brief Botón para alternar entre tema oscuro y claro. */
-    const themeToggleBtn = document.getElementById("theme-toggle-btn");
-
-    // Al cargar, aplicamos inmediatamente el tema guardado
-    if (localStorage.getItem("rbac_theme") === "light") {
-      document.body.classList.add("light-theme");
-    }
-
-    themeToggleBtn.addEventListener("click", () => {
-      document.body.classList.toggle("light-theme");
-      const isLight = document.body.classList.contains("light-theme");
-      localStorage.setItem("rbac_theme", isLight ? "light" : "dark");
-    });
-
-    /** @} */
-
-    /**
-     * @defgroup session_and_catalog Sesión y Catálogo de Módulos RBAC
-     * @{
-     */
-
-    /**
-     * @brief Sesión autenticada del usuario actual.
-     * @details Si no hay sesión válida, `requireAuth()` gestiona la redirección/bloqueo correspondiente.
-     */
-    const currentSession = requireAuth();
-
-    /**
-     * @brief Catálogo maestro de módulos del sistema y sus niveles de acceso permitidos.
-     * @details Niveles: `1` = Alumno, `2` = Maestro, `3` = Director, `4` = Admin.
-     */
-    const SYSTEM_MODULES = [
-      // Módulos generales / compartidos (Niveles 1, 2, 3, 4)
-      {
-        id: "MOD_LIBRARY",
-        title: "Biblioteca",
-        desc: "Catálogo de recursos, libros digitales y material de apoyo.",
-        allowedLevels: [1, 2, 3, 4]
-      },
-      {
-        id: "MOD_GRADES",
-        title: "Calificaciones",
-        desc: "Registro y consulta de evaluaciones y notas.",
-        allowedLevels: [1, 2, 3, 4]
-      },
-      {
-        id: "MOD_SCHEDULE",
-        title: "Horario",
-        desc: "Calendario de clases y espacios asignados.",
-        allowedLevels: [1, 2, 3, 4]
-      },
-
-      // Módulos exclusivos de Alumnos (Nivel 1 y Admin 4)
-      {
-        id: "MOD_STUDENT_INFO",
-        title: "Información del Alumno",
-        desc: "Datos personales, expediente académico y estatus de inscripción.",
-        allowedLevels: [1, 4]
-      },
-      {
-        id: "MOD_STUDENT_TASKS",
-        title: "Tareas (Alumnos)",
-        desc: "Entrega de trabajos pendientes y revisión de fechas límite.",
-        allowedLevels: [1]
-      },
-      {
-        id: "MOD_ENROLLED_SUBJECTS",
-        title: "Materias Cursadas",
-        desc: "Listado de asignaturas activas en el periodo actual.",
-        allowedLevels: [1]
-      },
-
-      // Módulos exclusivos de Maestros (Nivel 2 y Admin 4)
-      {
-        id: "MOD_TEACHER_INFO",
-        title: "Información del Maestro",
-        desc: "Datos de contacto, cubículo, departamento y asignaciones.",
-        allowedLevels: [2, 4]
-      },
-      {
-        id: "MOD_ASSIGNMENT_MGMT",
-        title: "Creación y Asignación de Tareas",
-        desc: "Publicación de actividades, rúbricas y fechas de entrega para grupos.",
-        allowedLevels: [2]
-      },
-      {
-        id: "MOD_TAUGHT_SUBJECTS",
-        title: "Materias Impartidas",
-        desc: "Gestión de grupos, listas de asistencia y temarios a cargo.",
-        allowedLevels: [2]
-      },
-
-      // Módulos exclusivos de Dirección / Administración (Nivel 3 y 4)
-      {
-        id: "MOD_USER_MGMT",
-        title: "Gestión de Alumnos y Maestros",
-        desc: "Alta, edición y baja de cuentas de estudiantes y personal docente.",
-        allowedLevels: [3, 4]
-      },
-      {
-        id: "MOD_SUBJECT_MGMT",
-        title: "Catálogo de Materias",
-        desc: "Alta, edición y baja de asignaturas, claves, créditos y semestre.",
-        allowedLevels: [3, 4]
-      },
-      {
-        id: "MOD_SCHEDULE_MGMT",
-        title: "Gestión de Horarios y Aulas",
-        desc: "Asignación de días, horas, salones y laboratorios para los grupos.",
-        allowedLevels: [3, 4]
-      },
-      { 
-        id: "MOD_STADISTICS_MGMT",
-        title: "Estadistica",
-        desc: "datos estadisticos de la escuela",
-        allowedLevels: [3,4]
-      },
-    ];
-
-    /** @brief Contenedor DOM de la cuadrícula de módulos. */
-    const modulesGrid = document.getElementById("modules-container");
-
-    /** @brief Elemento DOM de la consola de estado en pantalla. */
-    const sysConsole  = document.getElementById("system-console");
-
-    /** @} */
-
-    /**
-     * @defgroup dashboard_actions Renderizado y Navegación de Módulos
-     * @{
-     */
-
-    /**
-     * @brief Escribe un mensaje con marca de tiempo en la consola del sistema.
-     * @param {string} msg Texto descriptivo del evento a mostrar.
-     */
-    function logToConsole(msg) {
-      const time = new Date().toLocaleTimeString();
-      sysConsole.textContent = `[${time}] ${msg}`;
-    }
-
-    /**
-     * @brief Renderiza los datos del usuario en la barra superior y las tarjetas de módulos autorizados.
-     * @details Filtra `SYSTEM_MODULES` comprobando si `currentSession.level` está incluido en `mod.allowedLevels`.
-     */
-    function renderDashboard() {
-      if (!currentSession) return;
-
-      // Obtenemos los metadatos usando el nivel numérico (1, 2, 3, 4)
-      const meta = ROLE_META[currentSession.level] || { name: "Usuario", color: "#64748b" };
-
-      document.getElementById("display-name").textContent = currentSession.fullName;
-      document.getElementById("display-role").textContent = `Usuario: ${currentSession.user} | Perfil: ${meta.name}`;
-
-      const badge = document.getElementById("display-badge");
-      badge.textContent = `LVL ${currentSession.level} - ${meta.name.toUpperCase()}`;
-      badge.style.background = meta.color;
-
-      modulesGrid.innerHTML = "";
-
-      // Filtramos los módulos comparando si el nivel del usuario está en el arreglo permitido
-      SYSTEM_MODULES.forEach(mod => {
-        const hasAccess = mod.allowedLevels.includes(currentSession.level);
-        if (!hasAccess) return;
-
-        const card = document.createElement("div");
-        card.className = "module-card";
-
-        card.innerHTML = `
-          <div>
-            <div class="module-header">
-              <strong>${mod.title}</strong>
-              <span class="perm-tag perm-rw">Disponible</span>
-            </div>
-            <p style="font-size:0.85rem; color:var(--text-muted); margin-top:10px;">${mod.desc}</p>
-          </div>
-          <div class="module-actions">
-            <button class="active-btn" onclick="handleModuleClick('${mod.id}')">
-              Acceder al Módulo
-            </button>
-          </div>
-        `;
-        modulesGrid.appendChild(card);
-      });
-    }
-
-    /**
-     * @brief Maneja el clic en "Acceder al Módulo" y navega a la vista correspondiente según el rol.
-     * @param {string} moduleId Identificador del módulo seleccionado (por ejemplo, `"MOD_GRADES"`).
-     */
-    window.handleModuleClick = function(moduleId) {
-      logToConsole(`Abriendo el módulo [${moduleId}] con credenciales de Nivel ${currentSession.level}.`);
-
-      // Si el usuario hace clic en Calificaciones, lo mandamos a su sub-pantalla
-      if (moduleId === "MOD_GRADES") {
-        // Si es Alumnos (Nivel 1), lo mandamos a su kardex personal. Si es Maestro o Director, al gestor.
-        if (currentSession.level === 1) {
-          window.location.href = "grades.html";
-        } else {
-          window.location.href = "manage_grades.html";
-        }
-      } else if (moduleId === "MOD_SCHEDULE") {
-        window.location.href = "schedule.html";
-      } else if (moduleId === "MOD_STUDENT_INFO") {
-        window.location.href = "student_info.html";
-      } else if (moduleId === "MOD_ENROLLED_SUBJECTS") {
-        window.location.href = "subjects.html";
-      } else if (moduleId === "MOD_USER_MGMT") {
-        window.location.href = "manage_users.html";
-      } else if (moduleId === "MOD_SUBJECT_MGMT") {
-        window.location.href = "manage_subjects.html";
-      } else if (moduleId === "MOD_SCHEDULE_MGMT") {
-        window.location.href = "manage_schedules.html";
-      } else{
-        window.location.href = "work_in_progress.html";      
-      }
-    };
-
-    document.getElementById("logout-btn").addEventListener("click", logoutUser);
-
-    // Inicializar
-    if (currentSession) {
-      const meta = ROLE_META[currentSession.level] || { name: "Usuario" };
-      logToConsole(`Sesión iniciada como ${currentSession.user} (Nivel ${currentSession.level} - ${meta.name}).`);
-      renderDashboard();
-    }
-
-    /** @} */
-  </script>
+  <script src="js/ui.js"></script>
+  <script src="js/dashboard.js"></script>
 </body>
 </html>

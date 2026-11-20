@@ -1,10 +1,12 @@
-// =========================================================================
-// MÓDULO DE AUTENTICACIÓN CONECTADO AL BACKEND FastAPI (auth.js)
-// =========================================================================
+/**
+ * @file auth.js
+ * @brief Módulo de autenticación, sesión y metadatos de roles RBAC.
+ */
 
+/** @brief Clave de almacenamiento en `sessionStorage` para la sesión activa. */
 const SESSION_KEY = "rbac_active_session";
-const API_BASE_URL = "http://127.0.0.1:8000/api";
 
+/** @brief Metadatos visuales y nombres por nivel de rol RBAC. */
 const ROLE_META = {
   1: { name: "Alumno",        color: "var(--lvl1)" },
   2: { name: "Maestro",       color: "var(--lvl2)" },
@@ -12,50 +14,58 @@ const ROLE_META = {
   4: { name: "Administrador", color: "var(--lvl4)" }
 };
 
-// Valida credenciales consumiendo la API REST de FastAPI de forma asíncrona
+/**
+ * @brief Autentica un usuario contra `/api/login` y guarda su sesión en `sessionStorage`.
+ * @param {string} username Nombre de usuario.
+ * @param {string} password Contraseña en texto plano.
+ * @return {Promise<Object|null>} Objeto de sesión si es válido, o `null` si falla.
+ */
 async function loginUser(username, password) {
   try {
-    const response = await fetch(`${API_BASE_URL}/login`, {
+    const userData = await apiRequest("/api/login", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
       body: JSON.stringify({
         username: username.trim(),
         password: password
       })
     });
 
-    if (!response.ok) {
-      return null; // Credenciales inválidas
-    }
-
-    const userData = await response.json();
-
     const sessionPayload = {
       id: userData.id,
       user: userData.user,
       fullName: userData.fullName,
-      level: userData.level
+      level: userData.level,
+      roleName: userData.roleName
     };
 
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(sessionPayload));
     return sessionPayload;
-
   } catch (error) {
+    if (error.status === 401) {
+      return null;
+    }
     console.error("Error de conexión con el backend:", error);
-    alert("No se pudo conectar con el servidor backend. Asegúrate de que FastAPI esté corriendo en http://127.0.0.1:8000");
+    alert(
+      `No se pudo conectar con el servidor backend (${error.message}). ` +
+      `Asegúrate de que FastAPI esté corriendo en ${API_BASE_URL}`
+    );
     return null;
   }
 }
 
-// Recupera la sesión activa desde sessionStorage
+/**
+ * @brief Recupera la sesión activa desde `sessionStorage`.
+ * @return {Object|null} Sesión parseada o `null` si no existe.
+ */
 function getActiveSession() {
   const raw = sessionStorage.getItem(SESSION_KEY);
   return raw ? JSON.parse(raw) : null;
 }
 
-// Guardia de ruta: si no hay sesión, redirige al login
+/**
+ * @brief Exige una sesión activa; si no existe, redirige a `login.html`.
+ * @return {Object|null} Sesión activa o `null` tras iniciar redirección.
+ */
 function requireAuth() {
   const session = getActiveSession();
   if (!session) {
@@ -65,7 +75,9 @@ function requireAuth() {
   return session;
 }
 
-// Cierra sesión y redirige
+/**
+ * @brief Limpia la sesión actual y redirige a `login.html`.
+ */
 function logoutUser() {
   sessionStorage.removeItem(SESSION_KEY);
   window.location.href = "login.html";

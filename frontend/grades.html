@@ -5,77 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Panel de Calificaciones - Sistema RBAC</title>
   <link rel="stylesheet" href="css/styles.css">
-  <style>
-    /* Estilos específicos para la tabla de calificaciones */
-    .grades-container {
-      max-width: 900px;
-      width: 100%;
-      margin: 0 auto;
-    }
-    
-    .table-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 24px;
-      margin-top: 20px;
-      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
-      overflow-x: auto;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      text-align: left;
-      font-size: 0.9rem;
-    }
-
-    th, td {
-      padding: 12px 14px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    th {
-      color: var(--text-muted);
-      font-weight: 600;
-      text-transform: uppercase;
-      font-size: 0.75rem;
-      letter-spacing: 0.05em;
-    }
-
-    tr:last-child td {
-      border-bottom: none;
-    }
-
-    .badge-promedio {
-      padding: 4px 8px;
-      border-radius: 6px;
-      font-weight: bold;
-      font-size: 0.85rem;
-    }
-    .aprobado { background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #059669; }
-    .cursando { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #d97706; }
-
-    .topbar-actions {
-      display: flex;
-      gap: 10px;
-    }
-
-    .btn-back {
-      background: transparent;
-      border: 1px solid var(--border);
-      color: var(--text-main);
-      padding: 8px 14px;
-      border-radius: 6px;
-      cursor: pointer;
-      text-decoration: none;
-      display: inline-flex;
-      align-items: center;
-      font-size: 0.9rem;
-      transition: background 0.2s;
-    }
-    .btn-back:hover { border-color: var(--accent); background: var(--bg-input); }
-  </style>
 </head>
 <body>
 
@@ -86,19 +15,22 @@
           <strong id="display-name">Usuario</strong>
           <div style="font-size: 0.8rem; color: var(--text-muted);" id="display-role">Calificaciones</div>
         </div>
+        <span id="display-badge" class="badge">LVL 1</span>
       </div>
 
       <div class="topbar-actions">
-        <a href="dashboard.html" class="btn-back">← Volver al Menú</a>
-        <button id="theme-toggle-btn" class="btn-theme" style="background:transparent; border:1px solid var(--border); color:var(--text-main); padding:8px 14px; border-radius:6px; cursor:pointer;">🌓 Tema</button>
-        <button id="logout-btn" class="btn-logout">Cerrar Sesión</button>
+        <a href="dashboard.html" class="btn-secondary">← Volver al Menú</a>
+        <button id="theme-toggle-btn" class="btn-theme" type="button">🌓 Tema</button>
+        <button id="logout-btn" class="btn-logout" type="button">Cerrar Sesión</button>
       </div>
     </header>
 
     <div class="table-card">
       <h2 style="font-size: 1.2rem; margin-bottom: 6px;">Historial y Unidades Actuales</h2>
-      <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 20px;">Consulta de calificaciones por materia, desglose por unidad y promedio final.</p>
-      
+      <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 20px;">
+        Consulta de calificaciones por materia, desglose por unidad y promedio final.
+      </p>
+
       <table>
         <thead>
           <tr>
@@ -110,99 +42,15 @@
             <th>Promedio Final</th>
           </tr>
         </thead>
-        <tbody id="grades-table-body">
-          <!-- Se inyecta dinámicamente con JavaScript -->
-        </tbody>
+        <tbody id="grades-table-body"></tbody>
       </table>
     </div>
   </div>
 
-<!-- Importamos autenticación -->
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
   <script src="js/auth.js"></script>
-  <script>
-    // 0. Gestión de temas Oscuro / Claro
-    const themeToggleBtn = document.getElementById("theme-toggle-btn");
-    if (localStorage.getItem("rbac_theme") === "light") {
-      document.body.classList.add("light-theme");
-    }
-    themeToggleBtn.addEventListener("click", () => {
-      document.body.classList.toggle("light-theme");
-      const isLight = document.body.classList.contains("light-theme");
-      localStorage.setItem("rbac_theme", isLight ? "light" : "dark");
-    });
-
-    // 1. Verificación de seguridad
-    const currentSession = requireAuth();
-
-    document.getElementById("display-name").textContent = currentSession.fullName;
-    const meta = ROLE_META[currentSession.level] || { name: "Usuario" };
-    document.getElementById("display-role").textContent = `Perfil: ${meta.name} (Nivel ${currentSession.level})`;
-
-    const tbody = document.getElementById("grades-table-body");
-
-    // 2. Carga dinámica desde FastAPI y SQLite
-    async function loadRealGrades() {
-      try {
-        // Consultamos la API filtrando estrictamente por el ID del usuario actual si es alumno (Nivel 1)
-        // O traemos todas si es rol superior
-        let url = `${API_BASE_URL}/grades`;
-        if (currentSession.level === 1) {
-          url += `?student_id=${currentSession.id}`;
-        }
-
-        const response = await fetch(url);
-        if (!response.ok) throw new Error("Error al obtener las calificaciones de la base de datos.");
-        
-        const grades = await response.json();
-        tbody.innerHTML = "";
-
-        if (grades.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px;">No hay calificaciones registradas en este periodo.</td></tr>`;
-          return;
-        }
-
-        grades.forEach(item => {
-          const u1 = item.unit_1;
-          const u2 = item.unit_2;
-          const u3 = item.unit_3;
-          const u4 = item.unit_4;
-          
-          const units = [u1, u2, u3, u4];
-          
-          // Verificamos si todas las 4 unidades tienen calificación numérica
-          const allCompleted = units.every(u => u !== null && u !== undefined);
-
-          let promedioHTML = "";
-          if (allCompleted) {
-            const suma = units.reduce((acc, val) => acc + val, 0);
-            const promedio = (suma / units.length).toFixed(1);
-            promedioHTML = `<span class="badge-promedio aprobado">${promedio} (Aprobada)</span>`;
-          } else {
-            promedioHTML = `<span class="badge-promedio cursando">${item.status || 'En Curso / Pendiente'}</span>`;
-          }
-
-          const tr = document.createElement("tr");
-          tr.innerHTML = `
-            <td><strong>${item.subjectName || item.subjectCode}</strong></td>
-            <td>${u1 !== null && u1 !== undefined ? u1 : '<span style="color:var(--text-muted)">-</span>'}</td>
-            <td>${u2 !== null && u2 !== undefined ? u2 : '<span style="color:var(--text-muted)">-</span>'}</td>
-            <td>${u3 !== null && u3 !== undefined ? u3 : '<span style="color:var(--text-muted)">-</span>'}</td>
-            <td>${u4 !== null && u4 !== undefined ? u4 : '<span style="color:var(--text-muted)">-</span>'}</td>
-            <td>${promedioHTML}</td>
-          `;
-          tbody.appendChild(tr);
-        });
-
-      } catch (err) {
-        console.error("Error de conexión:", err);
-        tbody.innerHTML = `<tr><td colspan="6" style="color: #ef4444; text-align: center;">Error conectando con FastAPI.</td></tr>`;
-      }
-    }
-
-    document.getElementById("logout-btn").addEventListener("click", logoutUser);
-
-    // Inicializar renderizado con datos reales
-    loadRealGrades();
-  </script>
+  <script src="js/ui.js"></script>
+  <script src="js/grades.js"></script>
 </body>
 </html>
