@@ -19,6 +19,19 @@ CREATE TABLE IF NOT EXISTS users (
     FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE RESTRICT
 );
 
+CREATE TABLE IF NOT EXISTS user_profiles (
+    user_id INTEGER PRIMARY KEY,
+    contact_email TEXT UNIQUE,
+    phone TEXT,
+    birth_date TEXT,
+    address TEXT,
+    emergency_contact_name TEXT,
+    emergency_contact_phone TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS student_profiles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL UNIQUE,
@@ -31,7 +44,33 @@ CREATE TABLE IF NOT EXISTS student_profiles (
     tutor_name TEXT,
     phone TEXT,
     emergency_contact TEXT,
+    admission_date TEXT,
+    enrollment_status TEXT NOT NULL DEFAULT 'active'
+        CHECK (enrollment_status IN ('active', 'graduated', 'temporary_leave', 'withdrawn')),
+    previous_school TEXT,
+    shift TEXT,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS employee_profiles (
+    user_id INTEGER PRIMARY KEY,
+    employee_code TEXT NOT NULL UNIQUE,
+    department TEXT,
+    job_title TEXT,
+    hire_date TEXT,
+    employment_status TEXT NOT NULL DEFAULT 'active'
+        CHECK (employment_status IN ('active', 'leave', 'inactive')),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS teacher_profiles (
+    user_id INTEGER PRIMARY KEY,
+    specialty TEXT,
+    academic_degree TEXT,
+    professional_license TEXT,
+    FOREIGN KEY (user_id) REFERENCES employee_profiles(user_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS subjects (

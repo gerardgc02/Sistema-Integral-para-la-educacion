@@ -1,10 +1,13 @@
-import os
+import argparse
 import sqlite3
+from pathlib import Path
+
 import bcrypt
 
-DB_PATH = "database.db"
-SCHEMA_PATH = "schema.sql"
-SEED_PATH = "seed.sql"
+BACKEND_DIR = Path(__file__).resolve().parent
+DB_PATH = BACKEND_DIR / "database.db"
+SCHEMA_PATH = BACKEND_DIR / "schema.sql"
+SEED_PATH = BACKEND_DIR / "seed.sql"
 
 
 def hash_password(plain_password: str) -> str:
@@ -34,17 +37,23 @@ def migrate_seed_passwords(conn: sqlite3.Connection) -> int:
     return updated
 
 
-def init_database():
-    if os.path.exists(DB_PATH):
-        os.remove(DB_PATH)
-        print("[-] Base de datos anterior eliminada.")
+def init_database(reset: bool = False):
+    if DB_PATH.exists() and not reset:
+        print(
+            f"[!] Ya existe una base de datos en {DB_PATH}. "
+            "No se modificó. Usa --reset solo si deseas reemplazarla."
+        )
+        return
+    if DB_PATH.exists():
+        DB_PATH.unlink()
+        print("[-] Base de datos anterior eliminada por solicitud explícita.")
 
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA foreign_keys = ON;")
     cursor = conn.cursor()
 
-    if os.path.exists(SCHEMA_PATH):
-        with open(SCHEMA_PATH, "r", encoding="utf-8") as f:
+    if SCHEMA_PATH.exists():
+        with SCHEMA_PATH.open("r", encoding="utf-8") as f:
             cursor.executescript(f.read())
         print("[+] Esquema relacional (schema.sql) aplicado con éxito.")
     else:
@@ -52,8 +61,8 @@ def init_database():
         conn.close()
         return
 
-    if os.path.exists(SEED_PATH):
-        with open(SEED_PATH, "r", encoding="utf-8") as f:
+    if SEED_PATH.exists():
+        with SEED_PATH.open("r", encoding="utf-8") as f:
             cursor.executescript(f.read())
         print("[+] Datos iniciales (seed.sql) insertados con éxito.")
     else:
@@ -66,8 +75,15 @@ def init_database():
     conn.close()
 
     print(f"[+] Contraseñas actualizadas a bcrypt: {count}")
-    print(f"\n[✓] Base de datos SQLite lista y guardada en: {os.path.abspath(DB_PATH)}")
+    print(f"\n[✓] Base de datos SQLite lista y guardada en: {DB_PATH}")
 
 
 if __name__ == "__main__":
-    init_database()
+    parser = argparse.ArgumentParser(description="Inicializa una base SQLite nueva.")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Borra y vuelve a crear la base de datos existente (destructivo).",
+    )
+    arguments = parser.parse_args()
+    init_database(reset=arguments.reset)

@@ -49,13 +49,17 @@ python -m pip install --upgrade pip
 python -m pip install fastapi uvicorn pydantic bcrypt
 ```
 
-3. Inicializar la base de datos
+### 3. Inicializar una base de datos nueva
 
-Con el entorno virtual activado, ejecuta el script para crear `database.db` con el esquema y los datos iniciales. **Este script reemplaza la base de datos existente**; ejecútalo solo para una instalación nueva o si deseas restablecer los datos:
+Desde la raíz del proyecto, ejecuta el inicializador para crear la base y cargar los datos de demostración. Si `backend/database.db` ya existe, el script se detiene sin modificarla:
 ```Bash
 python backend/init_db.py
 ```
-Si ya tienes datos y las contraseñas iniciales aún están en texto plano, no reinicialices la base: la API las convierte a bcrypt cuando el usuario inicia sesión correctamente.
+Para reemplazarla intencionalmente, debes indicar explícitamente `--reset`; esta opción elimina todos los datos:
+```Bash
+python backend/init_db.py --reset
+```
+No uses `--reset` sobre una instalación existente. Las migraciones de arranque del backend agregan tablas y columnas faltantes sin reinicializar la base.
 ## 🚀 ¿Cómo Ejecutar el Sistema?
 
 Para trabajar con el sistema completo, mantén dos terminales abiertas en paralelo:
@@ -99,7 +103,18 @@ El sistema cuenta con perfiles precargados para probar los diferentes niveles de
 |Maestro1|2222|Nivel 2 (Maestro)|Consulta de grupos y asignaciones académicas.|
 |super1|3333|Nivel 3 (Control Escolar)|CRUD de usuarios, materias y horarios.|
 |admin|4444|Nivel 4 (Soporte)|Administración técnica y auditoría.|
+|Maestro2|5555|Nivel 2 (Maestro)|Cuenta docente de demostración.|
+|Maestro3|6666|Nivel 2 (Maestro)|Cuenta docente de demostración.|
+|Alumno2|7777|Nivel 1 (Alumno)|Expediente y kardex de demostración.|
+|Alumno3|8888|Nivel 1 (Alumno)|Expediente y kardex de demostración.|
+|direccion1|Direccion2026!|Nivel 5 (Dirección)|Supervisión académica de demostración.|
+|control2|Control2026!|Nivel 3 (Control Escolar)|Cuenta administrativa de demostración.|
+|control3|Control2026#|Nivel 3 (Control Escolar)|Cuenta administrativa de demostración.|
+|soporte2|Soporte2026!|Nivel 4 (Soporte)|Administración técnica de demostración.|
+|soporte3|Soporte2026#|Nivel 4 (Soporte)|Administración técnica de demostración.|
 
-El nivel 5 (Dirección) se agrega sin usuarios precargados. Al iniciar FastAPI, los roles 3 y 4 existentes se renombran de forma no destructiva; los usuarios y sus datos conservan sus IDs y relaciones.
+Al iniciar FastAPI, los roles 3 y 4 existentes se renombran de forma no destructiva; los usuarios y sus datos conservan sus IDs y relaciones.
 
-El portal registra en SQLite las materias, grupos, horarios, inscripciones, calificaciones, asistencia y expedientes editados. Al iniciar el backend se agregan las columnas faltantes sin reinicializar la base de datos. No ejecutes `backend/init_db.py` sobre una instalación existente: reemplaza su base de datos.
+Los perfiles comunes contienen contacto y datos opcionales; los perfiles de alumno amplían matrícula, programa, semestre, grupo, tutor e ingreso. El personal usa `employee_profiles`, y `teacher_profiles` agrega especialidad, grado académico y cédula profesional. Los correos de las cuentas de prueba usan el dominio reservado `.invalid`.
+
+El portal registra en SQLite las materias, grupos, horarios, inscripciones, calificaciones, asistencia y expedientes editados. El arranque del backend aplica las migraciones compatibles con bases existentes. Los nuevos registros de demostración de `seed.sql` solo se cargan al inicializar una base nueva.

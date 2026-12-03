@@ -149,6 +149,49 @@ def migrate_roles():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_profiles (
+                user_id INTEGER PRIMARY KEY,
+                contact_email TEXT UNIQUE,
+                phone TEXT,
+                birth_date TEXT,
+                address TEXT,
+                emergency_contact_name TEXT,
+                emergency_contact_phone TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS employee_profiles (
+                user_id INTEGER PRIMARY KEY,
+                employee_code TEXT NOT NULL UNIQUE,
+                department TEXT,
+                job_title TEXT,
+                hire_date TEXT,
+                employment_status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (employment_status IN ('active', 'leave', 'inactive')),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS teacher_profiles (
+                user_id INTEGER PRIMARY KEY,
+                specialty TEXT,
+                academic_degree TEXT,
+                professional_license TEXT,
+                FOREIGN KEY (user_id) REFERENCES employee_profiles(user_id) ON DELETE CASCADE
+            )
+            """
+        )
         user_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()
         }
@@ -161,11 +204,43 @@ def migrate_roles():
             conn.execute("ALTER TABLE student_profiles ADD COLUMN group_name TEXT")
         if "curp" not in profile_columns:
             conn.execute("ALTER TABLE student_profiles ADD COLUMN curp TEXT")
+        student_profile_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(student_profiles)").fetchall()
+        }
+        student_profile_additions = {
+            "admission_date": "TEXT",
+            "enrollment_status": (
+                "TEXT NOT NULL DEFAULT 'active' "
+                "CHECK (enrollment_status IN ('active', 'graduated', 'temporary_leave', 'withdrawn'))"
+            ),
+            "previous_school": "TEXT",
+            "shift": "TEXT",
+        }
+        for column, definition in student_profile_additions.items():
+            if column not in student_profile_columns:
+                conn.execute(f"ALTER TABLE student_profiles ADD COLUMN {column} {definition}")
         subject_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(subjects)").fetchall()
         }
         if "group_name" not in subject_columns:
             conn.execute("ALTER TABLE subjects ADD COLUMN group_name TEXT")
+        conn.execute(
+            "INSERT OR IGNORE INTO user_profiles (user_id) SELECT id FROM users"
+        )
+        conn.execute(
+            """
+            UPDATE user_profiles
+            SET phone = COALESCE(
+                    phone,
+                    (SELECT phone FROM student_profiles WHERE user_id = user_profiles.user_id)
+                ),
+                emergency_contact_name = COALESCE(
+                    emergency_contact_name,
+                    (SELECT emergency_contact FROM student_profiles WHERE user_id = user_profiles.user_id)
+                )
+            WHERE user_id IN (SELECT user_id FROM student_profiles)
+            """
+        )
 
         roles = conn.execute("SELECT id, name FROM roles").fetchall()
         if not roles:
