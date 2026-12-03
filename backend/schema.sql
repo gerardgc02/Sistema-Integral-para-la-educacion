@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     full_name TEXT NOT NULL,
     role_id INTEGER NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE RESTRICT
 );
@@ -25,6 +26,8 @@ CREATE TABLE IF NOT EXISTS student_profiles (
     program TEXT NOT NULL,
     current_semester INTEGER NOT NULL,
     cumulative_gpa REAL DEFAULT 0.00,
+    group_name TEXT,
+    curp TEXT,
     tutor_name TEXT,
     phone TEXT,
     emergency_contact TEXT,
@@ -36,7 +39,8 @@ CREATE TABLE IF NOT EXISTS subjects (
     code TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     credits INTEGER NOT NULL,
-    semester_level INTEGER NOT NULL
+    semester_level INTEGER NOT NULL,
+    group_name TEXT
 );
 
 CREATE TABLE IF NOT EXISTS student_grades (
@@ -84,4 +88,11 @@ CREATE TABLE IF NOT EXISTS attendance (
     FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE,
     FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
     UNIQUE(schedule_id, student_id, date)
+);
+
+CREATE TABLE IF NOT EXISTS portal_state (
+    resource TEXT PRIMARY KEY,
+    records_json TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

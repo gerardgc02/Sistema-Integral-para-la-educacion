@@ -8,10 +8,11 @@ const SESSION_KEY = "rbac_active_session";
 
 /** @brief Metadatos visuales y nombres por nivel de rol RBAC. */
 const ROLE_META = {
-  1: { name: "Alumno",        color: "var(--lvl1)" },
-  2: { name: "Maestro",       color: "var(--lvl2)" },
-  3: { name: "Director",      color: "var(--lvl3)" },
-  4: { name: "Administrador", color: "var(--lvl4)" }
+  1: { name: "Alumno",         color: "var(--lvl1)" },
+  2: { name: "Maestro",        color: "var(--lvl2)" },
+  3: { name: "Control Escolar", color: "var(--lvl3)" },
+  4: { name: "Soporte",        color: "var(--lvl4)" },
+  5: { name: "Dirección",      color: "#7c3aed" }
 };
 
 /**
@@ -63,22 +64,22 @@ function getActiveSession() {
 }
 
 /**
- * @brief Exige una sesión activa; si no existe, redirige a `login.html`.
+ * @brief Exige una sesión activa; si no existe, redirige al portal SPA.
  * @return {Object|null} Sesión activa o `null` tras iniciar redirección.
  */
 function requireAuth() {
   const session = getActiveSession();
   if (!session) {
-    window.location.href = "login.html";
+    window.location.href = "portal.html";
     return null;
   }
   return session;
 }
 
 /**
- * @brief Limpia la sesión actual y redirige a `login.html`.
+ * @brief Limpia la sesión actual y redirige al portal SPA.
  */
 function logoutUser() {
   sessionStorage.removeItem(SESSION_KEY);
-  window.location.href = "login.html";
+  window.location.href = "portal.html";
 }

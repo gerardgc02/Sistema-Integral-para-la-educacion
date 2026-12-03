@@ -25,9 +25,6 @@ async function loadQuickUsers(container, errorEl) {
       const meta = ROLE_META[u.level] || { name: u.roleName || "Usuario", color: "#64748b" };
       const chip = document.createElement("div");
       chip.className = "user-chip";
-      chip.style.cssText =
-        "padding: 8px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px; " +
-        "cursor: pointer; background: var(--bg-input); display: flex; justify-content: space-between; align-items: center;";
 
       chip.innerHTML = `
         <div>
@@ -63,7 +60,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Si ya existe sesión activa, ir directo al dashboard
   if (getActiveSession()) {
-    window.location.href = "dashboard.html";
+    window.location.href = "portal.html";
     return;
   }
 
@@ -90,7 +87,7 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
-      window.location.href = "dashboard.html";
+      window.location.href = "portal.html";
     });
   }
 });

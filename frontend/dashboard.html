@@ -3,17 +3,24 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Panel de Control - Sistema RBAC</title>
+  <script>window.location.replace("portal.html");</script>
+  <noscript><meta http-equiv="refresh" content="0; url=portal.html"></noscript>
+  <title>Panel principal | SIGEMS</title>
   <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
 
-  <div class="dashboard">
+  <main class="dashboard">
     <header class="topbar">
+      <a class="portal-brand" href="dashboard.html" aria-label="SIGEMS, inicio">
+        <span class="portal-brand-mark" aria-hidden="true">🎓</span>
+        <span><strong>SIGEMS</strong><small>Portal escolar</small></span>
+      </a>
+
       <div class="user-meta">
         <div>
           <strong id="display-name">Usuario</strong>
-          <div style="font-size: 0.8rem; color: var(--text-muted);" id="display-role">Rol</div>
+          <div class="user-role" id="display-role">Rol</div>
         </div>
         <span id="display-badge" class="badge">LVL 1</span>
       </div>
@@ -24,12 +31,27 @@
       </div>
     </header>
 
-    <div id="modules-container" class="modules-grid"></div>
+    <section class="dashboard-intro" aria-labelledby="dashboard-title">
+      <div>
+        <span class="eyebrow">Espacio de trabajo</span>
+        <h1 id="dashboard-title">Panel principal</h1>
+        <p>Selecciona un módulo para continuar con tus actividades escolares.</p>
+      </div>
+      <span class="intro-icon" aria-hidden="true">✦</span>
+    </section>
+
+    <section aria-label="Módulos disponibles">
+      <div class="section-heading">
+        <h2>Tus módulos</h2>
+        <span>Accesos según tu perfil</span>
+      </div>
+      <div id="modules-container" class="modules-grid"></div>
+    </section>
 
     <div class="console-log" id="system-console">
       [SYS] Esperando interacción...
     </div>
-  </div>
+  </main>
 
   <script src="js/config.js"></script>
   <script src="js/api.js"></script>

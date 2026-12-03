@@ -6,8 +6,9 @@
 INSERT INTO roles (id, name, description) VALUES
 (1, 'alumno', 'Acceso a expediente, calificaciones y horarios personales'),
 (2, 'maestro', 'Acceso a captura de calificaciones y grupos asignados'),
-(3, 'director', 'Gestión académica total: usuarios, materias y control operativo'),
-(4, 'admin', 'Mantenimiento de infraestructura y auditoría del sistema');
+(3, 'control', 'Gestión académica y trámites escolares'),
+(4, 'soporte', 'Administración técnica y auditoría del sistema'),
+(5, 'direccion', 'Supervisión académica, alertas y comunicados');
 
 -- 2. Insertar Usuarios Base (Contraseñas en texto plano para prototipo local)
 INSERT INTO users (id, username, password_hash, full_name, role_id) VALUES

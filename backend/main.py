@@ -5,10 +5,13 @@
 ##          y calificaciones, con manejo centralizado de errores y logging.
 ## @version 1.1.0
 
+import hmac
+import json
 import logging
 import sqlite3
 from contextlib import contextmanager
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
 
 import bcrypt
 from fastapi import FastAPI, HTTPException, Request
@@ -42,11 +45,22 @@ def hash_password(plain_password: str) -> str:
     return hashed.decode("utf-8")
 
 
+def is_bcrypt_hash(value: str) -> bool:
+    return value.startswith(("$2a$", "$2b$", "$2y$"))
+
+
 ## @brief Verifica si una contraseña en texto plano coincide con un hash `bcrypt`.
 ## @param plain_password Contraseña ingresada por el usuario.
 ## @param stored_hash Hash almacenado en base de datos.
 ## @return `True` si coincide, `False` si no coincide o si el formato del hash es inválido.
 def verify_password(plain_password: str, stored_hash: str) -> bool:
+    # Legacy seed passwords are re-hashed after a successful login.
+    if not is_bcrypt_hash(stored_hash):
+        return hmac.compare_digest(
+            plain_password.encode("utf-8"),
+            stored_hash.encode("utf-8"),
+        )
+
     try:
         return bcrypt.checkpw(
             plain_password.encode("utf-8"),
@@ -78,7 +92,7 @@ app.add_middleware(
 )
 
 ## Ruta o nombre del archivo de base de datos SQLite.
-DB_NAME = "database.db"
+DB_NAME = str(Path(__file__).resolve().with_name("database.db"))
 
 
 ## @brief Context manager para abrir y cerrar conexiones SQLite de forma segura.
@@ -94,6 +108,105 @@ def get_db():
         yield conn
     finally:
         conn.close()
+
+
+@app.on_event("startup")
+def migrate_roles():
+    with get_db() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS portal_state (
+                resource TEXT PRIMARY KEY,
+                records_json TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                details TEXT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS attendance (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                schedule_id INTEGER NOT NULL,
+                student_id INTEGER NOT NULL,
+                date TEXT NOT NULL,
+                status TEXT NOT NULL,
+                FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE,
+                FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
+                UNIQUE(schedule_id, student_id, date)
+            )
+            """
+        )
+        user_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "is_active" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
+        profile_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(student_profiles)").fetchall()
+        }
+        if "group_name" not in profile_columns:
+            conn.execute("ALTER TABLE student_profiles ADD COLUMN group_name TEXT")
+        if "curp" not in profile_columns:
+            conn.execute("ALTER TABLE student_profiles ADD COLUMN curp TEXT")
+        subject_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(subjects)").fetchall()
+        }
+        if "group_name" not in subject_columns:
+            conn.execute("ALTER TABLE subjects ADD COLUMN group_name TEXT")
+
+        roles = conn.execute("SELECT id, name FROM roles").fetchall()
+        if not roles:
+            conn.commit()
+            return
+
+        role_names = {row["id"]: row["name"] for row in roles}
+        role_updates = {
+            3: ("control", "Gestión académica y trámites escolares"),
+            4: ("soporte", "Administración técnica y auditoría del sistema"),
+        }
+
+        for role_id, (name, description) in role_updates.items():
+            if role_id not in role_names:
+                continue
+            conflict = conn.execute(
+                "SELECT id FROM roles WHERE name = ? AND id != ?",
+                (name, role_id),
+            ).fetchone()
+            if conflict:
+                raise RuntimeError(f"El nombre de rol '{name}' ya está asignado al ID {conflict['id']}.")
+            conn.execute(
+                "UPDATE roles SET name = ?, description = ? WHERE id = ?",
+                (name, description, role_id),
+            )
+
+        direction_role = conn.execute(
+            "SELECT id FROM roles WHERE name = 'direccion'"
+        ).fetchone()
+        if not direction_role:
+            occupied_id = conn.execute("SELECT name FROM roles WHERE id = 5").fetchone()
+            if occupied_id:
+                raise RuntimeError(
+                    f"No se puede agregar Dirección: el ID de rol 5 pertenece a '{occupied_id['name']}'."
+                )
+            conn.execute(
+                "INSERT INTO roles (id, name, description) VALUES (?, ?, ?)",
+                (5, "direccion", "Supervisión académica, alertas y comunicados"),
+            )
+
+        conn.commit()
 
 
 ## @brief Construye una respuesta JSON estandarizada para errores de la API.
@@ -247,6 +360,73 @@ def read_root():
         "docs": "/docs",
     }
 
+
+class PortalStateUpdate(BaseModel):
+    records: list[dict[str, Any]]
+    revision: int = Field(..., ge=0)
+
+
+PORTAL_STATE_RESOURCES = {
+    "assignments",
+    "libraryBooks",
+    "studentRecords",
+    "tramites",
+    "notices",
+}
+
+
+@app.get("/api/portal-state")
+def get_portal_state():
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT resource, records_json, revision FROM portal_state"
+        ).fetchall()
+    result = {
+        resource: {"records": [], "revision": 0}
+        for resource in PORTAL_STATE_RESOURCES
+    }
+    for row in rows:
+        if row["resource"] in result:
+            result[row["resource"]] = {
+                "records": json.loads(row["records_json"]),
+                "revision": row["revision"],
+            }
+    return result
+
+
+@app.put("/api/portal-state/{resource}")
+def update_portal_state(resource: str, payload: PortalStateUpdate):
+    if resource not in PORTAL_STATE_RESOURCES:
+        raise HTTPException(status_code=404, detail="Recurso de portal no encontrado.")
+
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute(
+            "SELECT revision FROM portal_state WHERE resource = ?",
+            (resource,),
+        ).fetchone()
+        current_revision = current["revision"] if current else 0
+        if payload.revision != current_revision:
+            raise HTTPException(
+                status_code=409,
+                detail="Los datos cambiaron en otra sesión. Recarga el módulo antes de guardar.",
+            )
+
+        next_revision = current_revision + 1
+        conn.execute(
+            """
+            INSERT INTO portal_state (resource, records_json, revision, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(resource) DO UPDATE SET
+                records_json = excluded.records_json,
+                revision = excluded.revision,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (resource, json.dumps(payload.records, ensure_ascii=False), next_revision),
+        )
+        conn.commit()
+    return {"message": "Datos guardados.", "revision": next_revision}
+
 ## @}
 
 
@@ -273,6 +453,24 @@ class UserCreate(BaseModel):
     role_id: int
 
 
+class UserUpdate(BaseModel):
+    username: Optional[str] = Field(None, min_length=3, max_length=50)
+    password: Optional[str] = Field(None, min_length=6, max_length=72)
+    full_name: Optional[str] = Field(None, min_length=1)
+    role_id: Optional[int] = None
+    is_active: Optional[bool] = None
+
+
+class StudentProfileUpdate(BaseModel):
+    full_name: str = Field(..., min_length=1)
+    student_code: str = Field(..., min_length=1)
+    program: str = Field(..., min_length=1)
+    current_semester: int = Field(..., ge=1, le=12)
+    group_name: Optional[str] = None
+    curp: Optional[str] = None
+    tutor_name: Optional[str] = None
+
+
 ## @brief Payload para crear una materia en el catálogo.
 class SubjectCreate(BaseModel):
     ## Clave única de la materia.
@@ -283,6 +481,15 @@ class SubjectCreate(BaseModel):
     credits: int
     ## Semestre o nivel en el plan de estudios.
     semester_level: int
+    group_name: Optional[str] = None
+
+
+class SubjectUpdate(BaseModel):
+    code: str
+    name: str
+    credits: int
+    semester_level: int
+    group_name: Optional[str] = None
 
 
 ## @brief Payload para asignar un horario/clase (`POST /api/schedules`).
@@ -392,7 +599,8 @@ def login(payload: LoginPayload):
     with get_db() as conn:
         user = conn.execute(
             """
-            SELECT u.id, u.username, u.password_hash, u.full_name, u.role_id, r.name as role_name
+            SELECT u.id, u.username, u.password_hash, u.full_name, u.role_id,
+                   u.is_active, r.name as role_name
             FROM users u
             JOIN roles r ON u.role_id = r.id
             WHERE u.username = ?
@@ -400,9 +608,16 @@ def login(payload: LoginPayload):
             (clean_user,),
         ).fetchone()
 
-    if not user or not verify_password(payload.password, user["password_hash"]):
-        logger.warning("Intento de login fallido para usuario '%s'", clean_user)
-        raise HTTPException(status_code=401, detail="Credenciales inválidas o usuario no encontrado.")
+        if not user or not user["is_active"] or not verify_password(payload.password, user["password_hash"]):
+            logger.warning("Intento de login fallido para usuario '%s'", clean_user)
+            raise HTTPException(status_code=401, detail="Credenciales inválidas o usuario no encontrado.")
+
+        if not is_bcrypt_hash(user["password_hash"]):
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?",
+                (hash_password(payload.password), user["id"], user["password_hash"]),
+            )
+            conn.commit()
 
     return {
         "id": user["id"],
@@ -425,13 +640,90 @@ def get_users():
     with get_db() as conn:
         rows = conn.execute(
             """
-            SELECT u.id, u.username as user,
-                   u.full_name as fullName, u.role_id as level, r.name as roleName
+            SELECT u.id, u.username as user, u.full_name as fullName,
+                   u.role_id as level, r.name as roleName, u.is_active as active
             FROM users u
             JOIN roles r ON u.role_id = r.id
             """
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+@app.get("/api/students")
+def get_students():
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.id, u.username, u.full_name AS fullName,
+                   p.student_code AS studentCode, p.program,
+                   p.current_semester AS currentSemester,
+                   p.cumulative_gpa AS cumulativeGpa,
+                   p.group_name AS groupName,
+                   p.curp AS curp,
+                   p.tutor_name AS tutorName, p.phone,
+                   p.emergency_contact AS emergencyContact
+            FROM users u
+            LEFT JOIN student_profiles p ON p.user_id = u.id
+            WHERE u.role_id = 1
+            ORDER BY u.full_name
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.put("/api/students/{student_id}")
+def update_student_profile(student_id: int, payload: StudentProfileUpdate):
+    with get_db() as conn:
+        student = conn.execute(
+            "SELECT id FROM users WHERE id = ? AND role_id = 1",
+            (student_id,),
+        ).fetchone()
+        if not student:
+            raise HTTPException(status_code=404, detail="Alumno no encontrado.")
+        try:
+            conn.execute(
+                "UPDATE users SET full_name = ? WHERE id = ?",
+                (payload.full_name.strip(), student_id),
+            )
+            profile = conn.execute(
+                "SELECT id FROM student_profiles WHERE user_id = ?",
+                (student_id,),
+            ).fetchone()
+            values = (
+                payload.student_code.strip(),
+                payload.program.strip(),
+                payload.current_semester,
+                payload.group_name.strip() if payload.group_name else None,
+                payload.curp.strip().upper() if payload.curp else None,
+                payload.tutor_name.strip() if payload.tutor_name else None,
+            )
+            if profile:
+                conn.execute(
+                    """
+                    UPDATE student_profiles
+                    SET student_code = ?, program = ?, current_semester = ?,
+                        group_name = ?, curp = ?, tutor_name = ?
+                    WHERE user_id = ?
+                    """,
+                    (*values, student_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO student_profiles
+                        (user_id, student_code, program, current_semester, group_name, curp, tutor_name)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (student_id, *values),
+                )
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            conn.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail=f"La matrícula ya existe o los datos del expediente no son válidos: {exc}",
+            )
+    return {"message": f"Expediente del alumno {student_id} actualizado."}
 
 
 ## @brief Crea un nuevo usuario con contraseña hasheada en `bcrypt` (`POST /api/users`).
@@ -471,6 +763,37 @@ def delete_user(user_id: int):
             raise HTTPException(status_code=404, detail=f"Usuario con ID {user_id} no encontrado.")
     return {"message": f"Usuario con ID {user_id} eliminado."}
 
+
+@app.put("/api/users/{user_id}")
+def update_user(user_id: int, payload: UserUpdate):
+    values = payload.dict(exclude_unset=True)
+    if not values:
+        raise HTTPException(status_code=400, detail="No se proporcionaron cambios para guardar.")
+
+    updates = {}
+    if "username" in values:
+        updates["username"] = values["username"].strip()
+    if "full_name" in values:
+        updates["full_name"] = values["full_name"].strip()
+    if "role_id" in values:
+        updates["role_id"] = values["role_id"]
+    if "is_active" in values:
+        updates["is_active"] = int(values["is_active"])
+    if "password" in values:
+        updates["password_hash"] = hash_password(values["password"])
+
+    assignments = ", ".join(f"{column} = ?" for column in updates)
+    parameters = [*updates.values(), user_id]
+    with get_db() as conn:
+        cursor = conn.execute(
+            f"UPDATE users SET {assignments} WHERE id = ?",
+            parameters,
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail=f"Usuario con ID {user_id} no encontrado.")
+    return {"message": f"Usuario con ID {user_id} actualizado."}
+
 ## @}
 
 
@@ -483,7 +806,8 @@ def delete_user(user_id: int):
 def get_subjects():
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT id, code, name, credits, semester_level as semester FROM subjects"
+            """SELECT id, code, name, credits, semester_level as semester,
+                      group_name as groupName FROM subjects"""
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -499,8 +823,17 @@ def create_subject(payload: SubjectCreate):
     with get_db() as conn:
         try:
             cursor = conn.execute(
-                "INSERT INTO subjects (code, name, credits, semester_level) VALUES (?, ?, ?, ?)",
-                (clean_code, payload.name.strip(), payload.credits, payload.semester_level),
+                """
+                INSERT INTO subjects (code, name, credits, semester_level, group_name)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_code,
+                    payload.name.strip(),
+                    payload.credits,
+                    payload.semester_level,
+                    payload.group_name.strip() if payload.group_name else None,
+                ),
             )
             conn.commit()
             new_id = cursor.lastrowid
@@ -508,6 +841,57 @@ def create_subject(payload: SubjectCreate):
             logger.warning("Fallo al crear materia '%s': %s", clean_code, e)
             raise HTTPException(status_code=400, detail="La clave de materia ya existe.")
     return {"message": "Materia registrada con éxito", "id": new_id}
+
+
+@app.put("/api/subjects/{subject_id}")
+def update_subject(subject_id: int, payload: SubjectUpdate):
+    with get_db() as conn:
+        try:
+            cursor = conn.execute(
+                """
+                UPDATE subjects
+                SET code = ?, name = ?, credits = ?, semester_level = ?, group_name = ?
+                WHERE id = ?
+                """,
+                (
+                    payload.code.strip().upper(),
+                    payload.name.strip(),
+                    payload.credits,
+                    payload.semester_level,
+                    payload.group_name.strip() if payload.group_name else None,
+                    subject_id,
+                ),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=400, detail=f"Clave de materia duplicada: {exc}")
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Materia no encontrada.")
+    return {"message": f"Materia con ID {subject_id} actualizada."}
+
+
+@app.delete("/api/subjects/{subject_id}")
+def delete_subject(subject_id: int):
+    with get_db() as conn:
+        subject = conn.execute("SELECT id FROM subjects WHERE id = ?", (subject_id,)).fetchone()
+        if not subject:
+            raise HTTPException(status_code=404, detail="Materia no encontrada.")
+        dependencies = conn.execute(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM student_grades WHERE subject_id = ?) +
+                (SELECT COUNT(*) FROM schedules WHERE subject_id = ?) AS total
+            """,
+            (subject_id, subject_id),
+        ).fetchone()["total"]
+        if dependencies:
+            raise HTTPException(
+                status_code=409,
+                detail="No se puede eliminar una materia con calificaciones u horarios asociados.",
+            )
+        conn.execute("DELETE FROM subjects WHERE id = ?", (subject_id,))
+        conn.commit()
+    return {"message": f"Materia con ID {subject_id} eliminada."}
 
 ## @}
 

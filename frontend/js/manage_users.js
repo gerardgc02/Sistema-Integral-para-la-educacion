@@ -6,7 +6,9 @@
 const HEADING_TITLES = {
   "1": "Padrón de Alumnos Registrados",
   "2": "Plantilla Docente (Maestros)",
-  "3": "Personal Directivo y Administradores",
+  "3": "Personal de Control Escolar",
+  "4": "Personal de Soporte",
+  "5": "Personal de Dirección",
   "all": "Todos los Usuarios del Sistema",
 };
 
@@ -28,7 +30,6 @@ function renderFilteredTable() {
 
   const filteredUsers = allUsersCache.filter((u) => {
     if (activeFilter === "all") return true;
-    if (activeFilter === "3") return u.level >= 3;
     return String(u.level) === activeFilter;
   });
 
@@ -104,7 +105,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (!currentSession) return;
 
   if (currentSession.level < 3) {
-    alert("Acceso denegado: Se requieren privilegios de Director.");
+    alert("Acceso denegado: Se requieren privilegios de Control Escolar o Soporte.");
     window.location.href = "dashboard.html";
     return;
   }

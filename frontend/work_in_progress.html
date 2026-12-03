@@ -7,16 +7,6 @@
   <link rel="stylesheet" href="css/styles.css">
   <style>
     :root {
-      --wip-bg: #0f172a;
-      --wip-card: #1e293b;
-      --wip-text: #f8fafc;
-      --wip-muted: #94a3b8;
-      --wip-border: #334155;
-      --wip-accent: #f59e0b;
-      --wip-accent-bg: rgba(245, 158, 11, 0.12);
-    }
-
-    body.light-theme {
       --wip-bg: #f1f5f9;
       --wip-card: #ffffff;
       --wip-text: #0f172a;
@@ -24,6 +14,16 @@
       --wip-border: #cbd5e1;
       --wip-accent: #d97706;
       --wip-accent-bg: rgba(217, 119, 6, 0.1);
+    }
+
+    body.dark-theme {
+      --wip-bg: #0f172a;
+      --wip-card: #1e293b;
+      --wip-text: #f8fafc;
+      --wip-muted: #94a3b8;
+      --wip-border: #334155;
+      --wip-accent: #f59e0b;
+      --wip-accent-bg: rgba(245, 158, 11, 0.12);
     }
 
     * {
@@ -38,15 +38,15 @@
       justify-content: center;
       padding: 24px;
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg-main, var(--wip-bg));
-      color: var(--text-main, var(--wip-text));
+      background: var(--wip-bg);
+      color: var(--wip-text);
     }
 
     .wip-card {
       width: 100%;
       max-width: 520px;
-      background: var(--bg-card, var(--wip-card));
-      border: 1px solid var(--border, var(--wip-border));
+      background: var(--wip-card);
+      border: 1px solid var(--wip-border);
       border-radius: 14px;
       padding: 36px 28px;
       text-align: center;
@@ -83,7 +83,7 @@
     p {
       margin: 0 0 24px;
       line-height: 1.6;
-      color: var(--text-muted, var(--wip-muted));
+      color: var(--wip-muted);
       font-size: 0.96rem;
     }
 
@@ -135,25 +135,46 @@
   </style>
 </head>
 <body>
-  <main class="wip-card">
-    <div class="wip-badge">🚧 Work in Progress</div>
-    <div class="wip-icon">🛠️</div>
-    <h1>Módulo en construcción</h1>
-    <p id="wip-message">
-      Estamos trabajando en esta sección del sistema. Muy pronto estará disponible con todas sus funciones.
-    </p>
-    <div class="progress-track" aria-hidden="true">
-      <div class="progress-bar"></div>
-    </div>
-    <div class="actions">
-      <a href="dashboard.html" class="btn-back">Volver al Panel</a>
-    </div>
-  </main>
+  <div class="wip-container">
+    <header class="topbar">
+      <div class="user-meta">
+        <div>
+          <strong id="display-name">Usuario</strong>
+          <div class="user-role" id="display-role">Rol</div>
+        </div>
+        <span id="display-badge" class="badge">LVL 1</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="theme-toggle-btn" class="btn-theme" type="button">🌓 Tema</button>
+        <button id="logout-btn" class="btn-logout" type="button">Cerrar Sesión</button>
+      </div>
+    </header>
 
+    <main class="wip-card">
+      <div class="wip-badge">🚧 Work in Progress</div>
+      <div class="wip-icon">🛠️</div>
+      <h1>Módulo en construcción</h1>
+      <p id="wip-message">
+        Estamos trabajando en esta sección del sistema. Muy pronto estará disponible con todas sus funciones.
+      </p>
+      <div class="progress-track" aria-hidden="true">
+        <div class="progress-bar"></div>
+      </div>
+      <div class="actions">
+        <a href="dashboard.html" class="btn-back">Volver al Panel</a>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/ui.js"></script>
   <script>
-    if (localStorage.getItem("rbac_theme") === "light") {
-      document.body.classList.add("light-theme");
-    }
+    document.addEventListener("DOMContentLoaded", () => {
+      initTheme();
+      const session = requireAuth();
+      if (session) renderUserTopbar(session);
+    });
 
     // Opcional: permite pasar ?mod=Nombre del Módulo en la URL
     const params = new URLSearchParams(window.location.search);
