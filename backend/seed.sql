@@ -24,7 +24,9 @@ INSERT INTO users (id, username, password_hash, full_name, role_id) VALUES
 (10, 'control2', 'Control2026!', 'Control Escolar de Prueba Dos', 3),
 (11, 'control3', 'Control2026#', 'Control Escolar de Prueba Tres', 3),
 (12, 'soporte2', 'Soporte2026!', 'Soporte de Prueba Dos', 4),
-(13, 'soporte3', 'Soporte2026#', 'Soporte de Prueba Tres', 4);
+(13, 'soporte3', 'Soporte2026#', 'Soporte de Prueba Tres', 4),
+(14,'GerardoGuzman','SuperAdmin','Administrador principal',4),
+(15,'BrendaBeatriz','SuperAdmin','Administrador principal',4);
 
 -- 3. Datos generales de contacto. Los dominios .invalid son solo de ejemplo.
 INSERT INTO user_profiles (user_id, contact_email) VALUES
