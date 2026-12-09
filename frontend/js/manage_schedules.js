@@ -36,8 +36,8 @@ async function loadSelectOptions() {
 
   try {
     const [users, subjects] = await Promise.all([
-      apiRequest("/api/users"),
-      apiRequest("/api/subjects"),
+      apiRequest("/users"),
+      apiRequest("/subjects"),
     ]);
 
     if (teacherSel) {
@@ -126,12 +126,12 @@ function renderFilteredSchedules() {
 }
 
 /**
- * @brief Obtiene todos los horarios desde `GET /api/schedules` y actualiza la vista.
+ * @brief Obtiene todos los horarios desde `GET /schedules` y actualiza la vista.
  */
 async function loadSchedulesTable() {
   const tbody = document.getElementById("schedules-table-body");
   try {
-    allSchedules = await apiRequest("/api/schedules");
+    allSchedules = await apiRequest("/schedules");
     renderFilteredSchedules();
   } catch (err) {
     console.error("Error de conexión:", err);
@@ -157,7 +157,7 @@ function resetFormMode() {
 }
 
 /**
- * @brief Carga un horario existente en el formulario para editarlo (`PUT /api/schedules/{id}`).
+ * @brief Carga un horario existente en el formulario para editarlo (`PUT /schedules/{id}`).
  * @param {number} id Identificador del horario.
  */
 function startEdit(id) {
@@ -182,13 +182,13 @@ function startEdit(id) {
 }
 
 /**
- * @brief Elimina un horario por ID (`DELETE /api/schedules/{id}`).
+ * @brief Elimina un horario por ID (`DELETE /schedules/{id}`).
  * @param {number} id Identificador del horario.
  */
 async function deleteSchedule(id) {
   if (!confirm("¿Estás seguro de eliminar esta asignación de horario?")) return;
   try {
-    await apiRequest(`/api/schedules/${id}`, { method: "DELETE" });
+    await apiRequest(`/schedules/${id}`, { method: "DELETE" });
     await loadSchedulesTable();
     if (editingId === id) {
       resetFormMode();
@@ -255,7 +255,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       try {
         if (editingId) {
-          await apiRequest(`/api/schedules/${editingId}`, {
+          await apiRequest(`/schedules/${editingId}`, {
             method: "PUT",
             body: JSON.stringify({
               ...basePayload,
@@ -266,7 +266,7 @@ document.addEventListener("DOMContentLoaded", () => {
           await loadSchedulesTable();
         } else {
           for (const day of checkedDays) {
-            await apiRequest("/api/schedules", {
+            await apiRequest("/schedules", {
               method: "POST",
               body: JSON.stringify({
                 ...basePayload,

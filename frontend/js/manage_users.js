@@ -61,12 +61,12 @@ function renderFilteredTable() {
 }
 
 /**
- * @brief Consulta `GET /api/users` y refresca el padrón en pantalla.
+ * @brief Consulta `GET /users` y refresca el padrón en pantalla.
  */
 async function fetchUsersFromDB() {
   const tbody = document.getElementById("users-table-body");
   try {
-    allUsersCache = await apiRequest("/api/users");
+    allUsersCache = await apiRequest("/users");
     renderFilteredTable();
   } catch (err) {
     console.error("Error de conexión:", err);
@@ -78,7 +78,7 @@ async function fetchUsersFromDB() {
 }
 
 /**
- * @brief Elimina un usuario mediante `DELETE /api/users/{userId}`.
+ * @brief Elimina un usuario mediante `DELETE /users/{userId}`.
  * @param {number} userId Identificador del usuario.
  * @param {string} username Nombre de usuario para confirmación y validación.
  */
@@ -91,7 +91,7 @@ async function deleteUser(userId, username) {
   if (!confirm(`¿Eliminar al usuario '${username}' de la base de datos?`)) return;
 
   try {
-    await apiRequest(`/api/users/${userId}`, { method: "DELETE" });
+    await apiRequest(`/users/${userId}`, { method: "DELETE" });
     await fetchUsersFromDB();
   } catch (err) {
     alert(err.message);
@@ -159,7 +159,7 @@ document.addEventListener("DOMContentLoaded", () => {
       };
 
       try {
-        await apiRequest("/api/users", {
+        await apiRequest("/users", {
           method: "POST",
           body: JSON.stringify(payload),
         });

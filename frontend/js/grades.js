@@ -40,7 +40,7 @@ async function loadRealGrades(session) {
   if (!tbody) return;
 
   try {
-    let endpoint = "/api/grades";
+    let endpoint = "/grades";
     if (session.level === 1) {
       endpoint += `?student_id=${encodeURIComponent(session.id)}`;
     }

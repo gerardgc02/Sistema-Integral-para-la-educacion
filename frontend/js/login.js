@@ -4,7 +4,7 @@
  */
 
 /**
- * @brief Renderiza la lista de usuarios disponibles desde `GET /api/users` para autocompletar usuario.
+ * @brief Renderiza la lista de usuarios disponibles desde `GET /users` para autocompletar usuario.
  * @param {HTMLElement} container Contenedor donde se insertan las tarjetas de usuario.
  * @param {HTMLElement} errorEl Elemento para mostrar mensajes de error.
  */
@@ -12,7 +12,7 @@ async function loadQuickUsers(container, errorEl) {
   if (!container) return;
 
   try {
-    const users = await apiRequest("/api/users");
+    const users = await apiRequest("/users");
     container.innerHTML = "";
 
     if (!Array.isArray(users) || users.length === 0) {

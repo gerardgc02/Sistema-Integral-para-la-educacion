@@ -23,7 +23,7 @@ const ROLE_META = {
  */
 async function loginUser(username, password) {
   try {
-    const userData = await apiRequest("/api/login", {
+    const userData = await apiRequest("/login", {
       method: "POST",
       body: JSON.stringify({
         username: username.trim(),

@@ -22,7 +22,15 @@ function formatValidationFields(fields = []) {
  * @return {Promise<any>} Cuerpo JSON parseado de la respuesta.
  * @throws {Error} Error con el mensaje de la API y propiedades `status`, `code` y `payload`.
  */
-async function apiRequest(endpoint, options = {}) {
+ async function apiRequest(endpoint, options = {}) {
+  if (!endpoint || endpoint === "/") {
+    throw new Error("Endpoint API no especificado o inválido.");
+  }
+
+  if (!endpoint.startsWith("/")) {
+    endpoint = `/${endpoint}`;
+  }
+
   const headers = {
     "Content-Type": "application/json",
     ...(options.headers || {}),
@@ -44,8 +52,11 @@ async function apiRequest(endpoint, options = {}) {
       data?.error?.message ||
       data?.detail ||
       `Error HTTP ${response.status} al consultar ${endpoint}`;
+
     const fieldsSummary = formatValidationFields(data?.error?.fields);
-    const fullMessage = fieldsSummary ? `${baseMessage} (${fieldsSummary})` : baseMessage;
+    const fullMessage = fieldsSummary
+      ? `${baseMessage} (${fieldsSummary})`
+      : baseMessage;
 
     const err = new Error(fullMessage);
     err.status = response.status;

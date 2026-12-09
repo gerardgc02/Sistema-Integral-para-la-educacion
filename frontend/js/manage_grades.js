@@ -36,8 +36,8 @@ async function loadSelects() {
 
   try {
     const [users, subjects] = await Promise.all([
-      apiRequest("/api/users"),
-      apiRequest("/api/subjects"),
+      apiRequest("/users"),
+      apiRequest("/subjects"),
     ]);
 
     if (studentSel) {
@@ -108,12 +108,12 @@ function renderGradesTable() {
 }
 
 /**
- * @brief Consulta `GET /api/grades` y actualiza la tabla.
+ * @brief Consulta `GET /grades` y actualiza la tabla.
  */
 async function loadGrades() {
   const tbody = document.getElementById("grades-table-body");
   try {
-    allGrades = await apiRequest("/api/grades");
+    allGrades = await apiRequest("/grades");
     renderGradesTable();
   } catch (err) {
     console.error(err);
@@ -149,7 +149,7 @@ function resetFormMode() {
 }
 
 /**
- * @brief Carga un registro existente en el formulario para editarlo (`PUT /api/grades/{id}`).
+ * @brief Carga un registro existente en el formulario para editarlo (`PUT /grades/{id}`).
  * @param {number} id Identificador de la calificación.
  */
 function startEdit(id) {
@@ -179,13 +179,13 @@ function startEdit(id) {
 }
 
 /**
- * @brief Elimina un registro de calificación (`DELETE /api/grades/{id}`).
+ * @brief Elimina un registro de calificación (`DELETE /grades/{id}`).
  * @param {number} id Identificador de la calificación.
  */
 async function deleteGrade(id) {
   if (!confirm("¿Eliminar este registro de calificaciones?")) return;
   try {
-    await apiRequest(`/api/grades/${id}`, { method: "DELETE" });
+    await apiRequest(`/grades/${id}`, { method: "DELETE" });
     await loadGrades();
     if (editingId === id) {
       resetFormMode();
@@ -246,12 +246,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
       try {
         if (editingId) {
-          await apiRequest(`/api/grades/${editingId}`, {
+          await apiRequest(`/grades/${editingId}`, {
             method: "PUT",
             body: JSON.stringify(payload),
           });
         } else {
-          await apiRequest("/api/grades", {
+          await apiRequest("/grades", {
             method: "POST",
             body: JSON.stringify(payload),
           });

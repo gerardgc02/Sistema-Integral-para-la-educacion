@@ -141,7 +141,7 @@ async function loadSchedule(session) {
   const fallbackRows = FALLBACK_SCHEDULES[session.level] || FALLBACK_SCHEDULES[1];
 
   try {
-    const apiSchedules = await apiRequest("/api/schedules");
+    const apiSchedules = await apiRequest("/schedules");
     if (Array.isArray(apiSchedules) && apiSchedules.length > 0) {
       const filtered =
         session.level === 2

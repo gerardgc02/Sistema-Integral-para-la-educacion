@@ -11,7 +11,7 @@ async function loadSubjectsTable() {
   if (!tbody) return;
 
   try {
-    const subjects = await apiRequest("/api/subjects");
+    const subjects = await apiRequest("/subjects");
     tbody.innerHTML = "";
 
     if (!Array.isArray(subjects) || subjects.length === 0) {
@@ -71,7 +71,7 @@ document.addEventListener("DOMContentLoaded", () => {
       };
 
       try {
-        await apiRequest("/api/subjects", {
+        await apiRequest("s/subjects", {
           method: "POST",
           body: JSON.stringify(payload),
         });
