@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SIGEMS | Sistema Integral de Gestión Escolar - Nivel Medio Superior</title>
+  <title>ÁGORA | Sistema Integral de Gestión Escolar - Nivel Medio Superior</title>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Google Fonts: Inter & Plus Jakarta Sans -->
@@ -81,7 +81,7 @@
           </div>
           <div>
             <span class="text-xs font-semibold uppercase tracking-widest text-blue-300 block">Bachillerato General • DGB</span>
-            <h1 class="text-xl font-extrabold tracking-tight">SIGEMS Portal</h1>
+            <h1 class="text-xl font-extrabold tracking-tight">ÁGORA Portal</h1>
           </div>
         </div>
 
@@ -182,7 +182,7 @@
               <i class="fa-solid fa-graduation-cap"></i>
             </div>
             <div>
-              <div class="font-display font-bold text-white text-base leading-none">SIGEMS</div>
+              <div class="font-display font-bold text-white text-base leading-none">ÁGORA</div>
               <div class="text-[11px] text-slate-400 mt-0.5">Preparatoria Oficial</div>
             </div>
           </div>
@@ -425,14 +425,14 @@
     function buildMinimalPdfBlob(title, subtitle, bodyText) {
       const clean = (txt) => String(txt || '').replace(/[()\\]/g, ' ').replace(/[^\x20-\x7E]/g, ' ');
       const lines = [
-        'SIGEMS - SISTEMA INTEGRAL DE GESTION ESCOLAR (BACHILLERATO DGB)',
+        'ÁGORA - SISTEMA INTEGRAL DE GESTION ESCOLAR (BACHILLERATO DGB)',
         '------------------------------------------------------------------',
         `TITULO: ${clean(title)}`,
         `AUTOR / AREA: ${clean(subtitle)}`,
         '------------------------------------------------------------------',
         clean(bodyText).slice(0, 420),
         '',
-        'Documento generado para consulta academica en SIGEMS.'
+        'Documento generado para consulta academica en ÁGORA.'
       ];
       let stream = 'BT\n/F1 11 Tf\n45 750 Td\n15 TL\n';
       lines.forEach((line, i) => {
@@ -4033,7 +4033,7 @@
         <div class="space-y-6">
           <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h3 class="font-bold text-slate-900">Respaldo Integral de la Base de Datos SIGEMS</h3>
+              <h3 class="font-bold text-slate-900">Respaldo Integral de la Base de Datos ÁGORA</h3>
               <p class="text-xs text-slate-500">Descarga una copia JSON con todos los usuarios, alumnos, calificaciones, tareas y biblioteca digital.</p>
             </div>
             <button onclick="downloadFullSystemBackup()" class="px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl shrink-0 cursor-pointer">
@@ -4075,7 +4075,7 @@
       const blob = new Blob([payload], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'SIGEMS_Respaldo_Completo_2026.json';
+      a.download = 'ÁGORA_Respaldo_Completo_2026.json';
       document.body.appendChild(a);
       a.click();
       a.remove();

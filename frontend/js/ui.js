@@ -172,9 +172,9 @@ function renderApplicationSidebar(session, meta) {
   sidebar.setAttribute("aria-label", "Navegación principal");
   sidebar.innerHTML = `
     <div class="app-sidebar__brand">
-      <a href="dashboard.html" aria-label="SIGEMS, inicio">
+      <a href="dashboard.html" aria-label="ÁGORA, inicio">
         <span class="app-sidebar__brand-mark" aria-hidden="true">🎓</span>
-        <span><strong>SIGEMS</strong><small>Portal escolar</small></span>
+        <span><strong>ÁGORA</strong><small>Portal escolar</small></span>
       </a>
     </div>
     <div class="app-sidebar__profile">
@@ -274,7 +274,7 @@ function renderApplicationSidebar(session, meta) {
     const pageHeading = document.createElement("div");
     pageHeading.className = "app-page-heading";
     const title = document.createElement("strong");
-    title.textContent = document.title.split(/[|–-]/)[0].trim() || "SIGEMS";
+    title.textContent = document.title.split(/[|–-]/)[0].trim() || "ÁGORA";
     const subtitle = document.createElement("small");
     subtitle.textContent = "Portal escolar";
     pageHeading.append(title, subtitle);
