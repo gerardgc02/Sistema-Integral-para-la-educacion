@@ -46,7 +46,7 @@ Abre tu terminal en la **raíz del proyecto**, crea un entorno virtual e instala
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install fastapi uvicorn pydantic bcrypt
+python -m pip install fastapi uvicorn pydantic bcrypt python-multipart
 ```
 
 ### 3. Inicializar una base de datos nueva
@@ -118,3 +118,7 @@ Al iniciar FastAPI, los roles 3 y 4 existentes se renombran de forma no destruct
 Los perfiles comunes contienen contacto y datos opcionales; los perfiles de alumno amplían matrícula, programa, semestre, grupo, tutor e ingreso. El personal usa `employee_profiles`, y `teacher_profiles` agrega especialidad, grado académico y cédula profesional. Los correos de las cuentas de prueba usan el dominio reservado `.invalid`.
 
 El portal registra en SQLite las materias, grupos, horarios, inscripciones, calificaciones, asistencia y expedientes editados. El arranque del backend aplica las migraciones compatibles con bases existentes. Los nuevos registros de demostración de `seed.sql` solo se cargan al inicializar una base nueva.
+
+Los docentes y Soporte pueden publicar libros PDF en la Biblioteca Virtual. Soporte conserva la edición y eliminación; los docentes pueden consultar el acervo y subir nuevos libros. Los metadatos se guardan en SQLite y los archivos en `backend/uploads/library/`; el backend crea la tabla y el directorio al iniciar y acepta PDF de hasta 25 MB. Incluye ese directorio en los respaldos junto con `backend/database.db`.
+
+http://192.168.0.218/api/portal-state/libraryBooks

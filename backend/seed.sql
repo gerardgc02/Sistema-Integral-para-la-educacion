@@ -15,7 +15,7 @@ INSERT INTO users (id, username, password_hash, full_name, role_id) VALUES
 (1, 'Alumno1', '1111', 'Carlos Méndez', 1),
 (2, 'Maestro1', '2222', 'Ana Torres', 2),
 (3, 'super1', '3333', 'Roberto Silva', 3),
-(4, 'admin', '4444', 'Luis Guzmán', 4),
+(4, 'FranciscoJimenez', '4444', 'Francisco Jiménez', 4),
 (5, 'Maestro2', '5555', 'Docente de Prueba Dos', 2),
 (6, 'Maestro3', '6666', 'Docente de Prueba Tres', 2),
 (7, 'Alumno2', '7777', 'Estudiante de Prueba Dos', 1),

@@ -240,7 +240,7 @@ python -m pip install --upgrade pip
 
 Ejecutar:
 ```bash
-python -m pip install fastapi uvicorn bcrypt pydantic
+python -m pip install fastapi uvicorn bcrypt pydantic python-multipart
 ```
 
 Comprobar las dependencias instaladas:

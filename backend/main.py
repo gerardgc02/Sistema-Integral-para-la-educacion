@@ -9,17 +9,24 @@ import hmac
 import json
 import logging
 import sqlite3
+import os
+import tempfile
+import uuid
+
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
 import bcrypt
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
 from pydantic import BaseModel, Field
 
+
+PDF_DIRECTORY = Path(__file__).resolve().parent / "uploads" / "library"
+MAX_PDF_SIZE = 25 * 1024 * 1024
 
 ## @defgroup logging_config Configuración de Logging
 ## @{
@@ -120,6 +127,25 @@ def migrate_roles():
                 records_json TEXT NOT NULL,
                 revision INTEGER NOT NULL DEFAULT 0,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS library_books (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL,
+                category TEXT NOT NULL,
+                year TEXT,
+                pages INTEGER,
+                summary TEXT NOT NULL,
+                original_filename TEXT NOT NULL,
+                stored_filename TEXT NOT NULL UNIQUE,
+                file_size INTEGER NOT NULL,
+                uploaded_by INTEGER NOT NULL,
+                uploaded_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (uploaded_by) REFERENCES users(id)
             )
             """
         )
@@ -501,6 +527,263 @@ def update_portal_state(resource: str, payload: PortalStateUpdate):
         )
         conn.commit()
     return {"message": "Datos guardados.", "revision": next_revision}
+
+
+def _library_book_response(row: sqlite3.Row) -> dict[str, Any]:
+    size = row["file_size"]
+    if size < 1024 * 1024:
+        formatted_size = f"{size / 1024:.1f} KB"
+    else:
+        formatted_size = f"{size / (1024 * 1024):.1f} MB"
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "author": row["author"],
+        "category": row["category"],
+        "year": row["year"] or "",
+        "pages": row["pages"] or 0,
+        "summary": row["summary"],
+        "fileName": row["original_filename"],
+        "size": formatted_size,
+        "uploadedBy": row["uploaded_by_name"],
+        "uploadedAt": row["uploaded_at"],
+        "pdfUrl": f"/api/library/{row['id']}/file",
+    }
+
+
+async def _store_library_pdf(upload: UploadFile) -> tuple[str, str, int, Path]:
+    PDF_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    stored_filename = f"{uuid.uuid4().hex}.pdf"
+    destination = PDF_DIRECTORY / stored_filename
+    temp_path: Optional[Path] = None
+    size = 0
+    header = bytearray()
+    original_filename = Path((upload.filename or "libro.pdf").replace("\\", "/")).name
+    original_filename = original_filename[:255] or "libro.pdf"
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=PDF_DIRECTORY, prefix=".upload-", suffix=".tmp", delete=False
+        ) as temp_file:
+            temp_path = Path(temp_file.name)
+            while chunk := await upload.read(64 * 1024):
+                size += len(chunk)
+                if size > MAX_PDF_SIZE:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="El PDF supera el límite de 25 MB.",
+                    )
+                if len(header) < 1024:
+                    header.extend(chunk[: 1024 - len(header)])
+                temp_file.write(chunk)
+
+        if size == 0 or b"%PDF-" not in header:
+            raise HTTPException(status_code=400, detail="El archivo seleccionado no es un PDF válido.")
+
+        os.replace(temp_path, destination)
+        return original_filename, stored_filename, size, destination
+    finally:
+        await upload.close()
+        if temp_path and temp_path.exists():
+            temp_path.unlink()
+
+
+def _get_library_book(conn: sqlite3.Connection, book_id: str) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT b.*, u.full_name AS uploaded_by_name
+        FROM library_books b
+        JOIN users u ON u.id = b.uploaded_by
+        WHERE b.id = ?
+        """,
+        (book_id,),
+    ).fetchone()
+
+
+@app.get("/api/library")
+def get_library_books():
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT b.*, u.full_name AS uploaded_by_name
+            FROM library_books b
+            JOIN users u ON u.id = b.uploaded_by
+            ORDER BY b.uploaded_at DESC, b.title COLLATE NOCASE
+            """
+        ).fetchall()
+    return [_library_book_response(row) for row in rows]
+
+
+@app.post("/api/library", status_code=201)
+async def create_library_book(
+    file: UploadFile = File(...),
+    title: str = Form(..., min_length=1, max_length=200),
+    author: str = Form(..., min_length=1, max_length=200),
+    category: str = Form(..., min_length=1, max_length=100),
+    year: str = Form(""),
+    pages: int = Form(..., gt=0),
+    summary: str = Form(..., min_length=1, max_length=5000),
+    uploaded_by: int = Form(...),
+):
+    title, author, category, summary = (
+        value.strip() for value in (title, author, category, summary)
+    )
+    if not all((title, author, category, summary)):
+        raise HTTPException(status_code=400, detail="Completa todos los campos obligatorios.")
+
+    with get_db() as conn:
+        uploader = conn.execute(
+            "SELECT id FROM users WHERE id = ? AND role_id IN (2, 4) AND is_active = 1",
+            (uploaded_by,),
+        ).fetchone()
+        if not uploader:
+            raise HTTPException(
+                status_code=403,
+                detail="Solo una cuenta activa de Docencia o Soporte puede publicar libros.",
+            )
+
+        original_filename, stored_filename, size, saved_path = await _store_library_pdf(file)
+        book_id = f"LIB-{uuid.uuid4().hex}"
+        try:
+            conn.execute(
+                """
+                INSERT INTO library_books (
+                    id, title, author, category, year, pages, summary,
+                    original_filename, stored_filename, file_size, uploaded_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    book_id,
+                    title,
+                    author,
+                    category,
+                    year.strip(),
+                    pages,
+                    summary,
+                    original_filename,
+                    stored_filename,
+                    size,
+                    uploaded_by,
+                ),
+            )
+            conn.commit()
+        except Exception:
+            saved_path.unlink(missing_ok=True)
+            raise
+
+        return _library_book_response(_get_library_book(conn, book_id))
+
+
+@app.get("/api/library/{book_id}/file")
+def get_library_pdf(book_id: str):
+    with get_db() as conn:
+        book = conn.execute(
+            "SELECT stored_filename FROM library_books WHERE id = ?",
+            (book_id,),
+        ).fetchone()
+    if not book:
+        raise HTTPException(status_code=404, detail="Libro no encontrado.")
+
+    pdf_path = PDF_DIRECTORY / book["stored_filename"]
+    if not pdf_path.is_file():
+        logger.error("No se encontró el PDF asociado al libro %s", book_id)
+        raise HTTPException(status_code=404, detail="El archivo PDF de este libro no está disponible.")
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        headers={"Content-Disposition": "inline"},
+    )
+
+
+@app.put("/api/library/{book_id}")
+async def update_library_book(
+    book_id: str,
+    title: Optional[str] = Form(None, max_length=200),
+    author: Optional[str] = Form(None, max_length=200),
+    category: Optional[str] = Form(None, max_length=100),
+    year: Optional[str] = Form(None),
+    pages: Optional[int] = Form(None, gt=0),
+    summary: Optional[str] = Form(None, max_length=5000),
+    file: Optional[UploadFile] = File(None),
+):
+    with get_db() as conn:
+        current = _get_library_book(conn, book_id)
+        if not current:
+            raise HTTPException(status_code=404, detail="Libro no encontrado.")
+
+        values = {
+            "title": title,
+            "author": author,
+            "category": category,
+            "year": year,
+            "pages": pages,
+            "summary": summary,
+        }
+        for field in ("title", "author", "category", "summary"):
+            if values[field] is not None:
+                values[field] = values[field].strip()
+                if not values[field]:
+                    raise HTTPException(status_code=400, detail="Los campos de texto no pueden quedar vacíos.")
+
+        stored_filename = current["stored_filename"]
+        original_filename = current["original_filename"]
+        file_size = current["file_size"]
+        saved_path: Optional[Path] = None
+        old_path = PDF_DIRECTORY / stored_filename
+        if file is not None:
+            original_filename, stored_filename, file_size, saved_path = await _store_library_pdf(file)
+
+        try:
+            conn.execute(
+                """
+                UPDATE library_books
+                SET title = ?, author = ?, category = ?, year = ?, pages = ?, summary = ?,
+                    original_filename = ?, stored_filename = ?, file_size = ?
+                WHERE id = ?
+                """,
+                (
+                    values["title"] if values["title"] is not None else current["title"],
+                    values["author"] if values["author"] is not None else current["author"],
+                    values["category"] if values["category"] is not None else current["category"],
+                    values["year"] if values["year"] is not None else current["year"],
+                    values["pages"] if values["pages"] is not None else current["pages"],
+                    values["summary"] if values["summary"] is not None else current["summary"],
+                    original_filename,
+                    stored_filename,
+                    file_size,
+                    book_id,
+                ),
+            )
+            conn.commit()
+        except Exception:
+            if saved_path:
+                saved_path.unlink(missing_ok=True)
+            raise
+
+        if saved_path and old_path != saved_path:
+            old_path.unlink(missing_ok=True)
+        return _library_book_response(_get_library_book(conn, book_id))
+
+
+@app.delete("/api/library/{book_id}")
+def delete_library_book(book_id: str):
+    with get_db() as conn:
+        book = conn.execute(
+            "SELECT stored_filename FROM library_books WHERE id = ?",
+            (book_id,),
+        ).fetchone()
+        if not book:
+            raise HTTPException(status_code=404, detail="Libro no encontrado.")
+        conn.execute("DELETE FROM library_books WHERE id = ?", (book_id,))
+        conn.commit()
+
+    pdf_path = PDF_DIRECTORY / book["stored_filename"]
+    try:
+        pdf_path.unlink(missing_ok=True)
+    except OSError as error:
+        logger.exception("No se pudo eliminar el archivo PDF del libro %s", book_id)
+        raise HTTPException(status_code=500, detail="El libro se eliminó, pero no se pudo borrar su archivo PDF.") from error
+    return {"message": "Libro eliminado correctamente."}
 
 ## @}
 
