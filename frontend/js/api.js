@@ -17,7 +17,7 @@ function formatValidationFields(fields = []) {
 
 /**
  * @brief Ejecuta una petición JSON contra el backend y normaliza errores HTTP.
- * @param {string} endpoint Ruta relativa (por ejemplo, `"/api/users"` o `"/api/login"`).
+ * @param {string} endpoint Ruta relativa (por ejemplo, `"users"` o `"login"`).
  * @param {RequestInit} [options={}] Opciones de `fetch` (`method`, `body`, `headers`, etc.).
  * @return {Promise<any>} Cuerpo JSON parseado de la respuesta.
  * @throws {Error} Error con el mensaje de la API y propiedades `status`, `code` y `payload`.

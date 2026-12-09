@@ -75,8 +75,8 @@ function normalizeDay(dayName = "") {
 }
 
 /**
- * @brief Agrupa una lista plana de registros de `/api/schedules` en filas por bloque horario.
- * @param {Array<Object>} records Registros provenientes de `GET /api/schedules`.
+ * @brief Agrupa una lista plana de registros de `schedules` en filas por bloque horario.
+ * @param {Array<Object>} records Registros provenientes de `GET schedules`.
  * @return {Array<Object>} Filas listas para renderizar en la tabla semanal.
  */
 function groupSchedulesBySlot(records) {
@@ -134,7 +134,7 @@ function renderScheduleRows(rows) {
 }
 
 /**
- * @brief Obtiene horarios desde `/api/schedules` o usa `FALLBACK_SCHEDULES` si no hay datos.
+ * @brief Obtiene horarios desde `schedules` o usa `FALLBACK_SCHEDULES` si no hay datos.
  * @param {Object} session Sesión activa del usuario.
  */
 async function loadSchedule(session) {

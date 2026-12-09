@@ -381,7 +381,7 @@
       try {
         do {
           portalSavePending.delete(resource);
-          const result = await apiRequest(`/api/portal-state/${resource}`, {
+          const result = await apiRequest(`portal-state/${resource}`, {
             method: 'PUT',
             body: JSON.stringify({
               records: state[resource],
@@ -590,13 +590,13 @@
 
     async function loadPortalData() {
       const [users, students, subjects, schedules, grades, auditLogs, portalState] = await Promise.all([
-        apiRequest('/api/users'),
-        apiRequest('/api/students'),
-        apiRequest('/api/subjects'),
-        apiRequest('/api/schedules'),
-        apiRequest('/api/grades'),
-        apiRequest('/api/audit-logs'),
-        apiRequest('/api/portal-state')
+        apiRequest('users'),
+        apiRequest('students'),
+        apiRequest('subjects'),
+        apiRequest('schedules'),
+        apiRequest('grades'),
+        apiRequest('audit-logs'),
+        apiRequest('portal-state')
       ]);
 
       state.users = users.map(user => {
@@ -676,7 +676,7 @@
       const attendanceRows = await Promise.all(
         schedules.map(async schedule => ({
           schedule,
-          records: await apiRequest(`/api/attendance/${schedule.id}`)
+          records: await apiRequest(`attendance/${schedule.id}`)
         }))
       );
       const attendanceByStudentSubject = new Map();
@@ -1281,7 +1281,7 @@
       const [startTime, endTime] = hora.split(' - ');
       let subjectWasCreated = false;
       try {
-        const created = await apiRequest('/api/subjects', {
+        const created = await apiRequest('subjects', {
           method: 'POST',
           body: JSON.stringify({
             code: clave,
@@ -1292,7 +1292,7 @@
           })
         });
         subjectWasCreated = true;
-        await apiRequest('/api/schedules', {
+        await apiRequest('schedules', {
           method: 'POST',
           body: JSON.stringify({
             user_id: Number(teacherId),
@@ -1340,7 +1340,7 @@
       const st = getStudentById(studentId);
       const sub = getSubjectById(subjectId);
       try {
-        await apiRequest('/api/grades', {
+        await apiRequest('grades', {
           method: 'POST',
           body: JSON.stringify({
             user_id: Number(studentId),
@@ -1370,7 +1370,7 @@
         return;
       }
       try {
-        await Promise.all(sub.horario.map(schedule => apiRequest(`/api/schedules/${schedule.id}`, {
+        await Promise.all(sub.horario.map(schedule => apiRequest(`schedules/${schedule.id}`, {
           method: 'PUT',
           body: JSON.stringify({
             user_id: Number(teacher.dbId),
@@ -1486,7 +1486,7 @@
       };
       units[field] = parsed;
       try {
-        await apiRequest('/api/grades', {
+        await apiRequest('grades', {
           method: 'POST',
           body: JSON.stringify({
             user_id: Number(enr.studentId),
@@ -2278,7 +2278,7 @@
 
       const date = getLocalIsoDate();
       try {
-        await Promise.all(enrolled.map(enr => apiRequest('/api/attendance', {
+        await Promise.all(enrolled.map(enr => apiRequest('attendance', {
           method: 'POST',
           body: JSON.stringify({
             schedule_id: Number(schedule.id),
@@ -3288,7 +3288,7 @@
       const roleIds = { alumno: 1, maestro: 2, control: 3, soporte: 4, directivo: 5 };
 
       try {
-        await apiRequest('/api/users', {
+        await apiRequest('users', {
           method: 'POST',
           body: JSON.stringify({
             username,
@@ -3357,7 +3357,7 @@
       if (password) payload.password = password;
 
       try {
-        await apiRequest(`/api/users/${u.dbId}`, {
+        await apiRequest(`users/${u.dbId}`, {
           method: 'PUT',
           body: JSON.stringify(payload)
         });
@@ -3378,7 +3378,7 @@
         return;
       }
       try {
-        await apiRequest(`/api/users/${u.dbId}`, {
+        await apiRequest(`users/${u.dbId}`, {
           method: 'PUT',
           body: JSON.stringify({ is_active: !u.active })
         });
@@ -3812,7 +3812,7 @@
         tutor_name: document.getElementById('ses-tutor').value.trim()
       };
       try {
-        await apiRequest(`/api/students/${studentId}`, {
+        await apiRequest(`students/${studentId}`, {
           method: 'PUT',
           body: JSON.stringify(payload)
         });
@@ -3876,7 +3876,7 @@
       const tid = document.getElementById('se-sub-teacher').value;
       const teacher = state.users.find(u => u.id === tid);
       try {
-        await apiRequest(`/api/subjects/${subId}`, {
+        await apiRequest(`subjects/${subId}`, {
           method: 'PUT',
           body: JSON.stringify({
             code,
@@ -3887,7 +3887,7 @@
           })
         });
         if (teacher && sub.horario.length) {
-          await Promise.all(sub.horario.map(schedule => apiRequest(`/api/schedules/${schedule.id}`, {
+          await Promise.all(sub.horario.map(schedule => apiRequest(`schedules/${schedule.id}`, {
             method: 'PUT',
             body: JSON.stringify({
               user_id: Number(teacher.dbId),
@@ -3923,7 +3923,7 @@
       const sub = state.subjects.find(x => x.id === subId);
       if (!sub) return;
       try {
-        await apiRequest(`/api/subjects/${subId}`, { method: 'DELETE' });
+        await apiRequest(`subjects/${subId}`, { method: 'DELETE' });
         await loadPortalData();
         showToast(`Materia "${sub.name}" eliminada.`);
         renderActiveTab();

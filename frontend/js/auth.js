@@ -16,7 +16,7 @@ const ROLE_META = {
 };
 
 /**
- * @brief Autentica un usuario contra `/api/login` y guarda su sesión en `sessionStorage`.
+ * @brief Autentica un usuario contra `/login` y guarda su sesión en `sessionStorage`.
  * @param {string} username Nombre de usuario.
  * @param {string} password Contraseña en texto plano.
  * @return {Promise<Object|null>} Objeto de sesión si es válido, o `null` si falla.

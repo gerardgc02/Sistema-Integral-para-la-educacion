@@ -4,7 +4,7 @@
  */
 
 /**
- * @brief Carga el catálogo de materias desde `GET /api/subjects` y renderiza la tabla.
+ * @brief Carga el catálogo de materias desde `GET subjects` y renderiza la tabla.
  */
 async function loadSubjectsTable() {
   const tbody = document.getElementById("subjects-table-body");

@@ -32,7 +32,7 @@ function buildAverageBadge(units, status) {
 }
 
 /**
- * @brief Consulta `GET /api/grades` (filtrando por `student_id` si es nivel 1) y renderiza la tabla.
+ * @brief Consulta `GET grades` (filtrando por `student_id` si es nivel 1) y renderiza la tabla.
  * @param {Object} session Sesión activa del usuario.
  */
 async function loadRealGrades(session) {
