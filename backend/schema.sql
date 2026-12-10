@@ -180,7 +180,7 @@ CREATE TABLE IF NOT EXISTS exam_questions (
     exam_id TEXT NOT NULL,
     position INTEGER NOT NULL,
     question_type TEXT NOT NULL
-        CHECK (question_type IN ('multiple_choice', 'true_false')),
+        CHECK (question_type IN ('multiple_choice', 'true_false', 'open_response')),
     prompt TEXT NOT NULL,
     options_json TEXT NOT NULL,
     correct_index INTEGER NOT NULL CHECK (correct_index >= 0),
@@ -218,7 +218,22 @@ CREATE TABLE IF NOT EXISTS exam_attempt_answers (
     FOREIGN KEY (question_id) REFERENCES exam_questions(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS exam_attempt_open_answers (
+    attempt_id TEXT NOT NULL,
+    question_id INTEGER NOT NULL,
+    answer_text TEXT NOT NULL,
+    points_awarded REAL,
+    feedback TEXT NOT NULL DEFAULT '',
+    answered_at TEXT NOT NULL,
+    graded_at TEXT,
+    PRIMARY KEY (attempt_id, question_id),
+    FOREIGN KEY (attempt_id) REFERENCES exam_attempts(id) ON DELETE CASCADE,
+    FOREIGN KEY (question_id) REFERENCES exam_questions(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_exams_teacher
     ON exams (teacher_id, status, opens_at);
 CREATE INDEX IF NOT EXISTS idx_exam_attempts_student
     ON exam_attempts (student_id, exam_id, attempt_number);
+CREATE INDEX IF NOT EXISTS idx_exam_open_answers_attempt
+    ON exam_attempt_open_answers (attempt_id, question_id);

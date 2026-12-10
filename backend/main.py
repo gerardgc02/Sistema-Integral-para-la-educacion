@@ -8,6 +8,7 @@
 import hmac
 import json
 import logging
+import math
 import sqlite3
 import os
 import tempfile
@@ -118,6 +119,53 @@ def get_db():
         conn.close()
 
 
+def _migrate_exam_question_types(conn: sqlite3.Connection) -> None:
+    definition = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'exam_questions'"
+    ).fetchone()
+    if not definition or "'open_response'" in definition["sql"]:
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        conn.execute(
+            """
+            CREATE TABLE exam_questions_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                exam_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                question_type TEXT NOT NULL
+                    CHECK (question_type IN ('multiple_choice', 'true_false', 'open_response')),
+                prompt TEXT NOT NULL,
+                options_json TEXT NOT NULL,
+                correct_index INTEGER NOT NULL CHECK (correct_index >= 0),
+                points REAL NOT NULL CHECK (points > 0),
+                UNIQUE (exam_id, position),
+                FOREIGN KEY (exam_id) REFERENCES exams(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO exam_questions_new (
+                id, exam_id, position, question_type, prompt, options_json, correct_index, points
+            )
+            SELECT id, exam_id, position, question_type, prompt, options_json, correct_index, points
+            FROM exam_questions
+            """
+        )
+        conn.execute("DROP TABLE exam_questions")
+        conn.execute("ALTER TABLE exam_questions_new RENAME TO exam_questions")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 @app.on_event("startup")
 def migrate_roles():
     with get_db() as conn:
@@ -176,7 +224,7 @@ def migrate_roles():
                 exam_id TEXT NOT NULL,
                 position INTEGER NOT NULL,
                 question_type TEXT NOT NULL
-                    CHECK (question_type IN ('multiple_choice', 'true_false')),
+                    CHECK (question_type IN ('multiple_choice', 'true_false', 'open_response')),
                 prompt TEXT NOT NULL,
                 options_json TEXT NOT NULL,
                 correct_index INTEGER NOT NULL CHECK (correct_index >= 0),
@@ -211,10 +259,24 @@ def migrate_roles():
                 FOREIGN KEY (attempt_id) REFERENCES exam_attempts(id) ON DELETE CASCADE,
                 FOREIGN KEY (question_id) REFERENCES exam_questions(id) ON DELETE CASCADE
             );
+            CREATE TABLE IF NOT EXISTS exam_attempt_open_answers (
+                attempt_id TEXT NOT NULL,
+                question_id INTEGER NOT NULL,
+                answer_text TEXT NOT NULL,
+                points_awarded REAL,
+                feedback TEXT NOT NULL DEFAULT '',
+                answered_at TEXT NOT NULL,
+                graded_at TEXT,
+                PRIMARY KEY (attempt_id, question_id),
+                FOREIGN KEY (attempt_id) REFERENCES exam_attempts(id) ON DELETE CASCADE,
+                FOREIGN KEY (question_id) REFERENCES exam_questions(id) ON DELETE CASCADE
+            );
             CREATE INDEX IF NOT EXISTS idx_exams_teacher
                 ON exams (teacher_id, status, opens_at);
             CREATE INDEX IF NOT EXISTS idx_exam_attempts_student
                 ON exam_attempts (student_id, exam_id, attempt_number);
+            CREATE INDEX IF NOT EXISTS idx_exam_open_answers_attempt
+                ON exam_attempt_open_answers (attempt_id, question_id);
             """
         )
         conn.execute(
@@ -313,6 +375,7 @@ def migrate_roles():
         for column, definition in student_profile_additions.items():
             if column not in student_profile_columns:
                 conn.execute(f"ALTER TABLE student_profiles ADD COLUMN {column} {definition}")
+        _migrate_exam_question_types(conn)
         subject_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(subjects)").fetchall()
         }
@@ -536,10 +599,10 @@ class PortalStateUpdate(BaseModel):
 
 
 class ExamQuestionPayload(BaseModel):
-    question_type: Literal["multiple_choice", "true_false"]
+    question_type: Literal["multiple_choice", "true_false", "open_response"]
     prompt: str = Field(..., min_length=1, max_length=2000)
     options: list[str] = Field(default_factory=list)
-    correct_index: int = Field(..., ge=0)
+    correct_index: Optional[int] = Field(None, ge=0)
     points: float = Field(1, gt=0)
 
 
@@ -563,11 +626,18 @@ class ExamStudentPayload(BaseModel):
 class ExamAnswerPayload(BaseModel):
     question_id: int
     answer_index: Optional[int] = Field(None, ge=0)
+    answer_text: Optional[str] = Field(None, max_length=10000)
 
 
 class ExamAnswersPayload(BaseModel):
     student_id: int
     answers: list[ExamAnswerPayload]
+
+
+class OpenAnswerGradePayload(BaseModel):
+    teacher_id: int
+    points: float = Field(..., ge=0)
+    feedback: str = Field("", max_length=5000)
 
 
 PORTAL_STATE_RESOURCES = {
@@ -932,23 +1002,28 @@ def _normalise_exam_questions(questions: list[ExamQuestionPayload]) -> list[dict
         if not prompt:
             raise HTTPException(status_code=400, detail=f"El reactivo {position + 1} no tiene pregunta.")
 
-        if question.question_type == "true_false":
+        if question.question_type == "open_response":
+            options = []
+            correct_index = 0
+        elif question.question_type == "true_false":
             options = ["Verdadero", "Falso"]
             if question.correct_index not in (0, 1):
                 raise HTTPException(status_code=400, detail=f"Selecciona la respuesta correcta del reactivo {position + 1}.")
+            correct_index = question.correct_index
         else:
             options = [option.strip() for option in question.options]
             if len(options) < 2 or any(not option for option in options):
                 raise HTTPException(status_code=400, detail=f"El reactivo {position + 1} requiere al menos dos opciones completas.")
-            if question.correct_index >= len(options):
+            if question.correct_index is None or question.correct_index >= len(options):
                 raise HTTPException(status_code=400, detail=f"La respuesta correcta del reactivo {position + 1} no es válida.")
+            correct_index = question.correct_index
 
         result.append({
             "position": position,
             "question_type": question.question_type,
             "prompt": prompt,
             "options": options,
-            "correct_index": question.correct_index,
+            "correct_index": correct_index,
             "points": question.points,
         })
     return result
@@ -1004,13 +1079,32 @@ def _exam_questions(
             "options": json.loads(row["options_json"]),
             "points": row["points"],
         }
-        if include_answer_key:
+        if include_answer_key and row["question_type"] != "open_response":
             question["correctIndex"] = row["correct_index"]
         result.append(question)
     return result
 
 
-def _attempt_result(row: sqlite3.Row) -> dict[str, Any]:
+def _pending_manual_review_count(conn: sqlite3.Connection, attempt_id: str) -> int:
+    attempt = conn.execute(
+        "SELECT status FROM exam_attempts WHERE id = ?", (attempt_id,)
+    ).fetchone()
+    if not attempt or attempt["status"] == "in_progress":
+        return 0
+    return conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM exam_attempt_open_answers
+        WHERE attempt_id = ? AND points_awarded IS NULL
+        """,
+        (attempt_id,),
+    ).fetchone()[0]
+
+
+def _attempt_result(
+    row: sqlite3.Row,
+    pending_manual_review: int = 0,
+) -> dict[str, Any]:
     return {
         "id": row["id"],
         "attemptNumber": row["attempt_number"],
@@ -1020,6 +1114,7 @@ def _attempt_result(row: sqlite3.Row) -> dict[str, Any]:
         "score": row["score"],
         "pointsEarned": row["points_earned"],
         "totalPoints": row["total_points"],
+        "pendingManualReview": pending_manual_review,
     }
 
 
@@ -1051,23 +1146,58 @@ def _exam_attempt_evidence(
             (attempt["id"],),
         ).fetchall()
         answer_by_question = {row["question_id"]: row for row in answer_rows}
+        open_answer_rows = conn.execute(
+            """
+            SELECT question_id, answer_text, points_awarded, feedback
+            FROM exam_attempt_open_answers
+            WHERE attempt_id = ?
+            """,
+            (attempt["id"],),
+        ).fetchall()
+        open_answer_by_question = {row["question_id"]: row for row in open_answer_rows}
         answers = []
         for question in conn.execute(
-            "SELECT id, prompt, options_json, correct_index, points FROM exam_questions WHERE exam_id = ? ORDER BY position",
+            """
+            SELECT id, question_type, prompt, options_json, correct_index, points
+            FROM exam_questions WHERE exam_id = ? ORDER BY position
+            """,
             (exam_id,),
         ).fetchall():
-            saved = answer_by_question.get(question["id"])
-            options = json.loads(question["options_json"])
-            answers.append({
-                "questionId": question["id"],
-                "prompt": question["prompt"],
-                "answer": options[saved["answer_index"]] if saved else "Sin responder",
-                "correctAnswer": options[question["correct_index"]],
-                "isCorrect": bool(saved["is_correct"]) if saved else False,
-                "pointsAwarded": saved["points_awarded"] if saved else 0,
-                "points": question["points"],
-            })
-        item = _attempt_result(attempt)
+            if question["question_type"] == "open_response":
+                saved = open_answer_by_question.get(question["id"])
+                answers.append({
+                    "questionId": question["id"],
+                    "questionType": question["question_type"],
+                    "isOpenResponse": True,
+                    "prompt": question["prompt"],
+                    "answer": saved["answer_text"] if saved else "Sin responder",
+                    "correctAnswer": None,
+                    "isCorrect": None,
+                    "pointsAwarded": saved["points_awarded"] if saved else 0,
+                    "points": question["points"],
+                    "pendingReview": bool(saved and saved["points_awarded"] is None and attempt["status"] != "in_progress"),
+                    "feedback": saved["feedback"] if saved else "",
+                })
+            else:
+                saved = answer_by_question.get(question["id"])
+                options = json.loads(question["options_json"])
+                answers.append({
+                    "questionId": question["id"],
+                    "questionType": question["question_type"],
+                    "isOpenResponse": False,
+                    "prompt": question["prompt"],
+                    "answer": options[saved["answer_index"]] if saved else "Sin responder",
+                    "correctAnswer": options[question["correct_index"]],
+                    "isCorrect": bool(saved["is_correct"]) if saved else False,
+                    "pointsAwarded": saved["points_awarded"] if saved else 0,
+                    "points": question["points"],
+                    "pendingReview": False,
+                    "feedback": "",
+                })
+        item = _attempt_result(
+            attempt,
+            _pending_manual_review_count(conn, attempt["id"]),
+        )
         item.update({
             "studentId": attempt["student_id"],
             "studentName": attempt["student_name"],
@@ -1075,6 +1205,59 @@ def _exam_attempt_evidence(
             "answers": answers,
         })
         evidence.append(item)
+    return evidence
+
+
+def _student_attempt_evidence(
+    conn: sqlite3.Connection,
+    exam_id: str,
+    attempt_id: str,
+) -> list[dict[str, Any]]:
+    objective_answers = conn.execute(
+        "SELECT question_id, answer_index, points_awarded FROM exam_attempt_answers WHERE attempt_id = ?",
+        (attempt_id,),
+    ).fetchall()
+    objective_by_question = {row["question_id"]: row for row in objective_answers}
+    open_answers = conn.execute(
+        """
+        SELECT question_id, answer_text, points_awarded, feedback
+        FROM exam_attempt_open_answers
+        WHERE attempt_id = ?
+        """,
+        (attempt_id,),
+    ).fetchall()
+    open_by_question = {row["question_id"]: row for row in open_answers}
+    questions = conn.execute(
+        """
+        SELECT id, question_type, prompt, options_json, points
+        FROM exam_questions WHERE exam_id = ? ORDER BY position
+        """,
+        (exam_id,),
+    ).fetchall()
+
+    evidence = []
+    for question in questions:
+        is_open = question["question_type"] == "open_response"
+        saved = (open_by_question if is_open else objective_by_question).get(question["id"])
+        if is_open:
+            answer = saved["answer_text"] if saved else "Sin responder"
+            points_awarded = saved["points_awarded"] if saved else 0
+            feedback = saved["feedback"] if saved else ""
+        else:
+            options = json.loads(question["options_json"])
+            answer = options[saved["answer_index"]] if saved else "Sin responder"
+            points_awarded = saved["points_awarded"] if saved else 0
+            feedback = ""
+        evidence.append({
+            "questionId": question["id"],
+            "questionType": question["question_type"],
+            "prompt": question["prompt"],
+            "answer": answer,
+            "pointsAwarded": points_awarded,
+            "points": question["points"],
+            "pendingReview": bool(is_open and saved and points_awarded is None),
+            "feedback": feedback,
+        })
     return evidence
 
 
@@ -1117,7 +1300,19 @@ def _exam_response(
             """,
             (exam["id"], user_id),
         ).fetchall()
-        result["attempts"] = [_attempt_result(attempt) for attempt in attempts]
+        result["attempts"] = []
+        for attempt in attempts:
+            attempt_result = _attempt_result(
+                attempt,
+                _pending_manual_review_count(conn, attempt["id"]),
+            )
+            if attempt["status"] != "in_progress":
+                attempt_result["answers"] = _student_attempt_evidence(
+                    conn,
+                    exam["id"],
+                    attempt["id"],
+                )
+            result["attempts"].append(attempt_result)
         result["attemptsUsed"] = len(attempts)
         result["attemptsRemaining"] = max(0, exam["attempts_allowed"] - len(attempts))
         active = next((attempt for attempt in attempts if attempt["status"] == "in_progress"), None)
@@ -1345,6 +1540,11 @@ def _student_attempt_payload(
         (attempt["id"],),
     ).fetchall()
     answer_by_question = {row["question_id"]: row["answer_index"] for row in answers}
+    open_answers = conn.execute(
+        "SELECT question_id, answer_text FROM exam_attempt_open_answers WHERE attempt_id = ?",
+        (attempt["id"],),
+    ).fetchall()
+    open_answer_by_question = {row["question_id"]: row["answer_text"] for row in open_answers}
     return {
         "id": attempt["id"],
         "examId": attempt["exam_id"],
@@ -1357,6 +1557,7 @@ def _student_attempt_payload(
             {
                 **question,
                 "answerIndex": answer_by_question.get(question["id"]),
+                "answerText": open_answer_by_question.get(question["id"], ""),
             }
             for question in _exam_questions(conn, exam["id"], include_answer_key=False)
         ],
@@ -1369,7 +1570,7 @@ def _finalize_exam_attempt(
     status: str,
 ) -> dict[str, Any]:
     questions = conn.execute(
-        "SELECT id, correct_index, points FROM exam_questions WHERE exam_id = ?",
+        "SELECT id, question_type, correct_index, points FROM exam_questions WHERE exam_id = ?",
         (attempt["exam_id"],),
     ).fetchall()
     answers = conn.execute(
@@ -1378,13 +1579,12 @@ def _finalize_exam_attempt(
     ).fetchall()
     answer_by_question = {row["question_id"]: row["answer_index"] for row in answers}
 
-    earned = 0.0
-    total = sum(question["points"] for question in questions)
     for question in questions:
+        if question["question_type"] == "open_response":
+            continue
         answer_index = answer_by_question.get(question["id"])
         correct = answer_index == question["correct_index"] if answer_index is not None else False
         points = question["points"] if correct else 0.0
-        earned += points
         conn.execute(
             """
             UPDATE exam_attempt_answers
@@ -1394,20 +1594,66 @@ def _finalize_exam_attempt(
             (int(correct), points, attempt["id"], question["id"]),
         )
 
-    score = round((earned / total) * 10, 2) if total else 0.0
     submitted_at = datetime.now(timezone.utc).isoformat()
     conn.execute(
         """
         UPDATE exam_attempts
-        SET status = ?, submitted_at = ?, score = ?, points_earned = ?, total_points = ?
+        SET status = ?, submitted_at = ?
         WHERE id = ?
         """,
-        (status, submitted_at, score, earned, total, attempt["id"]),
+        (status, submitted_at, attempt["id"]),
     )
-    updated = conn.execute("SELECT * FROM exam_attempts WHERE id = ?", (attempt["id"],)).fetchone()
-    result = _attempt_result(updated)
+    updated = _refresh_exam_attempt_grade(conn, attempt["id"])
+    result = _attempt_result(
+        updated,
+        _pending_manual_review_count(conn, attempt["id"]),
+    )
     result["finished"] = True
     return result
+
+
+def _refresh_exam_attempt_grade(
+    conn: sqlite3.Connection,
+    attempt_id: str,
+) -> sqlite3.Row:
+    total = conn.execute(
+        """
+        SELECT COALESCE(SUM(points), 0)
+        FROM exam_questions q
+        JOIN exam_attempts a ON a.exam_id = q.exam_id
+        WHERE a.id = ?
+        """,
+        (attempt_id,),
+    ).fetchone()[0]
+    earned = conn.execute(
+        """
+        SELECT COALESCE(SUM(points_awarded), 0)
+        FROM exam_attempt_answers
+        WHERE attempt_id = ?
+        """,
+        (attempt_id,),
+    ).fetchone()[0]
+    earned += conn.execute(
+        """
+        SELECT COALESCE(SUM(points_awarded), 0)
+        FROM exam_attempt_open_answers
+        WHERE attempt_id = ?
+        """,
+        (attempt_id,),
+    ).fetchone()[0]
+    pending = _pending_manual_review_count(conn, attempt_id)
+    score = round((earned / total) * 10, 2) if total and not pending else None
+    conn.execute(
+        """
+        UPDATE exam_attempts
+        SET score = ?, points_earned = ?, total_points = ?
+        WHERE id = ?
+        """,
+        (score, earned, total, attempt_id),
+    )
+    return conn.execute(
+        "SELECT * FROM exam_attempts WHERE id = ?", (attempt_id,)
+    ).fetchone()
 
 
 @app.post("/api/exams/{exam_id}/attempts", status_code=201)
@@ -1509,7 +1755,7 @@ def save_exam_answers(attempt_id: str, payload: ExamAnswersPayload):
         questions = {
             row["id"]: row
             for row in conn.execute(
-                "SELECT id, options_json FROM exam_questions WHERE exam_id = ?",
+                "SELECT id, question_type, options_json FROM exam_questions WHERE exam_id = ?",
                 (attempt["exam_id"],),
             ).fetchall()
         }
@@ -1522,6 +1768,33 @@ def save_exam_answers(attempt_id: str, payload: ExamAnswersPayload):
             question = questions.get(answer.question_id)
             if not question:
                 raise HTTPException(status_code=400, detail="El examen incluye un reactivo inválido.")
+            if question["question_type"] == "open_response":
+                if answer.answer_index is not None:
+                    raise HTTPException(status_code=400, detail="Una respuesta abierta no puede enviarse como opción.")
+                answer_text = answer.answer_text or ""
+                if not answer_text.strip():
+                    conn.execute(
+                        "DELETE FROM exam_attempt_open_answers WHERE attempt_id = ? AND question_id = ?",
+                        (attempt_id, answer.question_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO exam_attempt_open_answers (
+                            attempt_id, question_id, answer_text, answered_at
+                        ) VALUES (?, ?, ?, ?)
+                        ON CONFLICT(attempt_id, question_id) DO UPDATE SET
+                            answer_text = excluded.answer_text,
+                            points_awarded = NULL,
+                            feedback = '',
+                            answered_at = excluded.answered_at,
+                            graded_at = NULL
+                        """,
+                        (attempt_id, answer.question_id, answer_text, answered_at),
+                    )
+                continue
+            if answer.answer_text is not None:
+                raise HTTPException(status_code=400, detail="Este reactivo requiere una opción de respuesta.")
             if answer.answer_index is None:
                 conn.execute(
                     "DELETE FROM exam_attempt_answers WHERE attempt_id = ? AND question_id = ?",
@@ -1553,7 +1826,10 @@ def submit_exam_attempt(attempt_id: str, payload: ExamStudentPayload):
     with get_db() as conn:
         attempt, exam = _attempt_for_student(conn, attempt_id, payload.student_id)
         if attempt["status"] != "in_progress":
-            return _attempt_result(attempt)
+            return _attempt_result(
+                attempt,
+                _pending_manual_review_count(conn, attempt_id),
+            )
         status = (
             "expired"
             if datetime.now(timezone.utc) > _exam_deadline(exam, attempt["started_at"])
@@ -1562,6 +1838,80 @@ def submit_exam_attempt(attempt_id: str, payload: ExamStudentPayload):
         result = _finalize_exam_attempt(conn, attempt, status)
         conn.commit()
     return result
+
+
+@app.put("/api/exam-attempts/{attempt_id}/open-answers/{question_id}/grade")
+def grade_open_exam_answer(
+    attempt_id: str,
+    question_id: int,
+    payload: OpenAnswerGradePayload,
+):
+    with get_db() as conn:
+        teacher = conn.execute(
+            "SELECT id FROM users WHERE id = ? AND role_id = 2 AND is_active = 1",
+            (payload.teacher_id,),
+        ).fetchone()
+        if not teacher:
+            raise HTTPException(status_code=403, detail="Solo un docente activo puede calificar respuestas.")
+        attempt = conn.execute(
+            """
+            SELECT a.*, e.teacher_id
+            FROM exam_attempts a
+            JOIN exams e ON e.id = a.exam_id
+            WHERE a.id = ?
+            """,
+            (attempt_id,),
+        ).fetchone()
+        if not attempt:
+            raise HTTPException(status_code=404, detail="Intento de examen no encontrado.")
+        if attempt["teacher_id"] != payload.teacher_id:
+            raise HTTPException(status_code=403, detail="El examen no pertenece a este docente.")
+        if attempt["status"] == "in_progress":
+            raise HTTPException(status_code=409, detail="No se puede calificar un intento que sigue en curso.")
+
+        question = conn.execute(
+            """
+            SELECT question_type, points
+            FROM exam_questions
+            WHERE id = ? AND exam_id = ?
+            """,
+            (question_id, attempt["exam_id"]),
+        ).fetchone()
+        if not question or question["question_type"] != "open_response":
+            raise HTTPException(status_code=404, detail="Reactivo abierto no encontrado.")
+        if not math.isfinite(payload.points) or payload.points > question["points"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"La calificación debe estar entre 0 y {question['points']} puntos.",
+            )
+        answer = conn.execute(
+            """
+            SELECT answer_text FROM exam_attempt_open_answers
+            WHERE attempt_id = ? AND question_id = ?
+            """,
+            (attempt_id, question_id),
+        ).fetchone()
+        if not answer or not answer["answer_text"].strip():
+            raise HTTPException(status_code=409, detail="El alumno no respondió este reactivo abierto.")
+
+        conn.execute(
+            """
+            UPDATE exam_attempt_open_answers
+            SET points_awarded = ?, feedback = ?, graded_at = ?
+            WHERE attempt_id = ? AND question_id = ?
+            """,
+            (
+                payload.points,
+                payload.feedback.strip(),
+                datetime.now(timezone.utc).isoformat(),
+                attempt_id,
+                question_id,
+            ),
+        )
+        updated = _refresh_exam_attempt_grade(conn, attempt_id)
+        pending = _pending_manual_review_count(conn, attempt_id)
+        conn.commit()
+    return _attempt_result(updated, pending)
 
 ## @}
 

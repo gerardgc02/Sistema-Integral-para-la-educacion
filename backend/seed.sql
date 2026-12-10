@@ -141,9 +141,9 @@ INSERT INTO student_grades (user_id, subject_id, semester_period, unit_1, unit_2
 (1, 3, '2026-A', 95.00, 92.00, 90.00, NULL, 'Cursando'),
 (1, 4, '2026-A', 82.00, 88.00, 86.00, NULL, 'Cursando');
 
--- 8. Insertar Horarios del Alumno 1
+-- 8. Asignar las materias del periodo al docente Maestro1 (Ana Torres)
 INSERT INTO schedules (user_id, subject_id, semester_period, day_of_week, start_time, end_time, room) VALUES
-(1, 1, '2026-A', 'Lunes', '07:00:00', '09:00:00', 'Lab. Electrónica 3'),
-(1, 2, '2026-A', 'Martes', '09:00:00', '11:00:00', 'Aula 204'),
-(1, 3, '2026-A', 'Miércoles', '11:00:00', '13:00:00', 'Lab. Redes 1'),
-(1, 4, '2026-A', 'Jueves', '07:00:00', '09:00:00', 'Lab. Sistemas 2');
+(2, 1, '2026-A', 'Lunes', '07:00:00', '09:00:00', 'Lab. Electrónica 3'),
+(2, 2, '2026-A', 'Martes', '09:00:00', '11:00:00', 'Aula 204'),
+(2, 3, '2026-A', 'Miércoles', '11:00:00', '13:00:00', 'Lab. Redes 1'),
+(2, 4, '2026-A', 'Jueves', '07:00:00', '09:00:00', 'Lab. Sistemas 2');

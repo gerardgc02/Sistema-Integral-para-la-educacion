@@ -727,15 +727,20 @@
         return item;
       });
 
+      const usersByDbId = new Map(state.users.map(user => [String(user.dbId), user]));
       schedules.forEach(schedule => {
         const subject = subjectsById.get(String(schedule.subject_id));
         if (!subject) return;
-        subject.teacherId = String(schedule.user_id);
-        subject.teacherName = schedule.teacherName;
+        const assignedUser = usersByDbId.get(String(schedule.user_id));
+        if (assignedUser?.role === 'maestro' && assignedUser.active) {
+          subject.teacherId = assignedUser.id;
+          subject.teacherName = assignedUser.name;
+        }
         subject.aula = schedule.room;
         subject.semesterPeriod = schedule.semester_period;
         subject.horario.push({
           id: String(schedule.id),
+          userId: String(schedule.user_id),
           dia: schedule.day,
           hora: `${schedule.startTime} - ${schedule.endTime}`,
           periodo: schedule.semester_period
@@ -1365,6 +1370,7 @@
                 <tbody class="divide-y divide-slate-100">
                   ${state.subjects.map(sub => {
                     const count = state.enrollments.filter(e => e.subjectId === sub.id).length;
+                    const hasAssignedTeacher = teachers.some(teacher => teacher.id === sub.teacherId);
                     return `
                       <tr class="hover:bg-slate-50">
                         <td class="py-3 px-3 font-mono font-semibold text-indigo-700">${sub.clave}</td>
@@ -1373,6 +1379,7 @@
                         <td class="py-3 px-3">
                           <select onchange="reassignSubjectTeacher('${sub.id}', this.value)"
                             class="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-indigo-500 cursor-pointer">
+                            <option value="" disabled ${hasAssignedTeacher ? '' : 'selected'}>Sin docente asignado</option>
                             ${teachers.map(t => `<option value="${t.id}" ${t.id === sub.teacherId ? 'selected' : ''}>${t.name}</option>`).join('')}
                           </select>
                         </td>
@@ -2771,7 +2778,12 @@
       state.subjects
         .filter(subject => subject.teacherId === state.currentUser.id)
         .forEach(subject => {
-          [...new Set(subject.horario.map(slot => slot.periodo).filter(Boolean))].forEach(period => {
+          [...new Set(
+            subject.horario
+              .filter(slot => slot.userId === state.currentUser.id)
+              .map(slot => slot.periodo)
+              .filter(Boolean)
+          )].forEach(period => {
             targets.push({
               subjectId: subject.id,
               period,
@@ -2828,7 +2840,9 @@
               ${exam.questions.map((question, index) => `
                 <div class="rounded-lg bg-white border border-slate-200 p-3 text-xs">
                   <div class="font-semibold">${index + 1}. ${escapeExamHtml(question.prompt)} <span class="text-slate-400">(${question.points} pts.)</span></div>
-                  <div class="text-emerald-700 mt-1">Correcta: ${escapeExamHtml(question.options[question.correctIndex])}</div>
+                  ${question.questionType === 'open_response'
+                    ? '<div class="text-indigo-700 mt-1">Respuesta abierta • Calificación manual</div>'
+                    : `<div class="text-emerald-700 mt-1">Correcta: ${escapeExamHtml(question.options[question.correctIndex])}</div>`}
                 </div>
               `).join('')}
             </div>
@@ -2840,15 +2854,45 @@
                 <details class="rounded-lg bg-white border border-slate-200 p-3">
                   <summary class="cursor-pointer text-xs font-semibold">
                     ${escapeExamHtml(attempt.studentName)} ${attempt.studentCode ? `(${escapeExamHtml(attempt.studentCode)})` : ''}
-                    • Intento ${attempt.attemptNumber} • ${attempt.score === null ? escapeExamHtml(attempt.status) : `${attempt.score}/10`}
+                    • Intento ${attempt.attemptNumber} • ${attempt.pendingManualReview
+                      ? `Pendiente de calificar (${attempt.pendingManualReview})`
+                      : attempt.score === null ? escapeExamHtml(attempt.status) : `${attempt.score}/10`}
                     ${attempt.submittedAt ? ` • ${formatExamDate(attempt.submittedAt)}` : ''}
                   </summary>
                   <div class="mt-3 space-y-2">
                     ${attempt.answers.map(answer => `
                       <div class="rounded bg-slate-50 p-2 text-xs">
                         <div class="font-semibold">${escapeExamHtml(answer.prompt)}</div>
-                        <div>Respuesta: ${escapeExamHtml(answer.answer)}</div>
-                        <div class="${answer.isCorrect ? 'text-emerald-700' : 'text-red-700'}">Correcta: ${escapeExamHtml(answer.correctAnswer)} • ${answer.pointsAwarded}/${answer.points} pts.</div>
+                        ${answer.isOpenResponse ? `
+                          <div class="mt-1 whitespace-pre-wrap">Respuesta abierta: ${escapeExamHtml(answer.answer)}</div>
+                          ${answer.pendingReview && teacherControls && attempt.status !== 'in_progress' ? `
+                            <div class="mt-2 grid grid-cols-1 sm:grid-cols-[10rem_1fr] gap-2">
+                              <label class="block">
+                                <span class="block text-[11px] font-semibold text-slate-600 mb-1">Puntos (máx. ${answer.points})</span>
+                                <input id="open-grade-${attempt.id}-${answer.questionId}" type="number" min="0" max="${answer.points}" step="0.1" class="w-full rounded-lg border border-slate-300 px-2 py-1.5" />
+                              </label>
+                              <label class="block">
+                                <span class="block text-[11px] font-semibold text-slate-600 mb-1">Retroalimentación (opcional)</span>
+                                <textarea id="open-feedback-${attempt.id}-${answer.questionId}" maxlength="5000" rows="2" class="w-full rounded-lg border border-slate-300 px-2 py-1.5"></textarea>
+                              </label>
+                            </div>
+                            <button type="button" onclick="gradeOpenExamAnswer('${attempt.id}', ${answer.questionId})" class="mt-2 rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-800 cursor-pointer">Guardar calificación</button>
+                          ` : `
+                            <div class="mt-1 ${answer.pendingReview ? 'text-amber-700' : 'text-slate-700'}">
+                              ${attempt.status === 'in_progress'
+                                ? 'Intento en curso; se calificará al entregar.'
+                                : answer.pendingReview
+                                  ? 'Pendiente de revisión docente.'
+                                  : `Calificación: ${answer.pointsAwarded}/${answer.points} pts.`}
+                            </div>
+                            ${answer.feedback ? `<div class="mt-1 text-slate-600">Retroalimentación: ${escapeExamHtml(answer.feedback)}</div>` : ''}
+                          `}
+                        ` : `
+                          <div>Respuesta: ${escapeExamHtml(answer.answer)}</div>
+                          ${attempt.status === 'in_progress'
+                            ? '<div class="mt-1 text-slate-600">Intento en curso; se calificará al entregar.</div>'
+                            : `<div class="${answer.isCorrect ? 'text-emerald-700' : 'text-red-700'}">Correcta: ${escapeExamHtml(answer.correctAnswer)} • ${answer.pointsAwarded}/${answer.points} pts.</div>`}
+                        `}
                       </div>
                     `).join('')}
                   </div>
@@ -2870,7 +2914,7 @@
             <div class="flex items-start justify-between gap-3 mb-4">
               <div>
                 <h3 class="font-bold text-slate-900">${editing ? 'Editar borrador' : 'Crear examen'}</h3>
-                <p class="text-xs text-slate-500 mt-1">Agrega tantos reactivos objetivos como necesites. El examen se guarda en borrador hasta que lo publiques.</p>
+                <p class="text-xs text-slate-500 mt-1">Agrega tantos reactivos de opción múltiple y abiertos como necesites. Las respuestas abiertas se califican manualmente.</p>
               </div>
               ${editing ? '<button type="button" onclick="cancelExamEdit()" class="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer">Cancelar edición</button>' : ''}
             </div>
@@ -2963,8 +3007,9 @@
           <label>
             <span class="block font-semibold text-slate-700 mb-1">Tipo</span>
             <select class="exam-question-type w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" onchange="updateExamQuestionOptions(this)">
-              <option value="multiple_choice" ${question.questionType === 'true_false' ? '' : 'selected'}>Opción múltiple</option>
+              <option value="multiple_choice" ${!question.questionType || question.questionType === 'multiple_choice' ? 'selected' : ''}>Opción múltiple</option>
               <option value="true_false" ${question.questionType === 'true_false' ? 'selected' : ''}>Verdadero / falso</option>
+              <option value="open_response" ${question.questionType === 'open_response' ? 'selected' : ''}>Respuesta abierta</option>
             </select>
           </label>
           <label>
@@ -2982,6 +3027,10 @@
     function updateExamQuestionOptions(select, question = {}) {
       const row = select.closest('.exam-question-row');
       const container = row.querySelector('.exam-question-options');
+      if (select.value === 'open_response') {
+        container.innerHTML = '<p class="rounded-lg border border-indigo-100 bg-indigo-50 p-3 text-xs text-indigo-800">El alumno escribirá su respuesta en un campo abierto. Deberás asignar los puntos después de que entregue el examen.</p>';
+        return;
+      }
       if (select.value === 'true_false') {
         container.innerHTML = `
           <label class="block">
@@ -3046,6 +3095,17 @@
       const [subjectId, semesterPeriod] = target.split('|');
       const questions = [...document.querySelectorAll('#exam-question-list .exam-question-row')].map(row => {
         const questionType = row.querySelector('.exam-question-type').value;
+        const prompt = row.querySelector('.exam-question-prompt').value.trim();
+        const points = Number(row.querySelector('.exam-question-points').value);
+        if (questionType === 'open_response') {
+          return {
+            question_type: questionType,
+            prompt,
+            options: [],
+            correct_index: null,
+            points
+          };
+        }
         const options = questionType === 'true_false'
           ? ['Verdadero', 'Falso']
           : [...row.querySelectorAll('.exam-question-option')].map(option => option.value.trim()).filter(Boolean);
@@ -3057,10 +3117,10 @@
               .filter(option => option.value.trim()).length;
         return {
           question_type: questionType,
-          prompt: row.querySelector('.exam-question-prompt').value.trim(),
+          prompt,
           options,
           correct_index: correctIndex,
-          points: Number(row.querySelector('.exam-question-points').value)
+          points
         };
       });
 
@@ -3118,6 +3178,37 @@
         showToast('Examen publicado. Los alumnos inscritos recibirán una alerta.');
       } catch (error) {
         console.error('Error al publicar examen:', error);
+        showToast(error.message, 'warning');
+      }
+    }
+
+    async function gradeOpenExamAnswer(attemptId, questionId) {
+      const pointsInput = document.getElementById(`open-grade-${attemptId}-${questionId}`);
+      const feedbackInput = document.getElementById(`open-feedback-${attemptId}-${questionId}`);
+      if (!pointsInput || !pointsInput.value.trim()) {
+        showToast('Asigna los puntos obtenidos en la respuesta abierta.', 'warning');
+        return;
+      }
+
+      try {
+        const result = await apiRequest(
+          `exam-attempts/${encodeURIComponent(attemptId)}/open-answers/${questionId}/grade`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              teacher_id: Number(state.currentUser.dbId),
+              points: Number(pointsInput.value),
+              feedback: feedbackInput?.value.trim() || ''
+            })
+          }
+        );
+        await loadExamsForUser();
+        renderActiveTab();
+        showToast(result.pendingManualReview
+          ? `Evaluación guardada. Quedan ${result.pendingManualReview} respuesta(s) por revisar.`
+          : `Respuestas abiertas calificadas. La calificación final es ${result.score}/10.`);
+      } catch (error) {
+        console.error('Error al calificar respuesta abierta:', error);
         showToast(error.message, 'warning');
       }
     }
@@ -3286,12 +3377,28 @@
                 ${exam.attempts.length ? `
                   <div class="mt-4 pt-3 border-t border-slate-100">
                     <h4 class="text-xs font-bold text-slate-700 mb-2">Mis resultados</h4>
-                    <div class="flex flex-wrap gap-2">
+                    <div class="space-y-2">
                       ${exam.attempts.filter(attempt => attempt.status !== 'in_progress').map(attempt => `
-                        <span class="px-3 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs">
-                          Intento ${attempt.attemptNumber}: <strong>${attempt.score === null ? escapeExamHtml(attempt.status) : `${attempt.score}/10`}</strong>
-                          ${attempt.submittedAt ? ` • ${formatExamDate(attempt.submittedAt)}` : ''}
-                        </span>
+                        <details class="rounded-lg bg-slate-50 p-3 text-xs">
+                          <summary class="cursor-pointer font-semibold text-slate-700">
+                            Intento ${attempt.attemptNumber}: <strong>${attempt.pendingManualReview
+                              ? `Pendiente de revisión docente (${attempt.pendingManualReview})`
+                              : attempt.score === null ? escapeExamHtml(attempt.status) : `${attempt.score}/10`}</strong>
+                            ${attempt.submittedAt ? ` • ${formatExamDate(attempt.submittedAt)}` : ''}
+                          </summary>
+                          <div class="mt-2 space-y-2">
+                            ${(attempt.answers || []).map(answer => `
+                              <div class="rounded bg-white p-2">
+                                <div class="font-semibold">${escapeExamHtml(answer.prompt)}</div>
+                                <div class="mt-1 whitespace-pre-wrap">Tu respuesta: ${escapeExamHtml(answer.answer)}</div>
+                                <div class="${answer.pendingReview ? 'text-amber-700' : 'text-slate-600'}">
+                                  ${answer.pendingReview ? 'Pendiente de revisión docente.' : `Puntos: ${answer.pointsAwarded}/${answer.points}.`}
+                                </div>
+                                ${answer.feedback ? `<div class="mt-1 text-slate-600">Retroalimentación: ${escapeExamHtml(answer.feedback)}</div>` : ''}
+                              </div>
+                            `).join('')}
+                          </div>
+                        </details>
                       `).join('')}
                     </div>
                   </div>
@@ -3328,14 +3435,18 @@
             ${attempt.questions.map((question, index) => `
               <fieldset class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
                 <legend class="px-2 text-sm font-bold text-slate-900">${index + 1}. ${escapeExamHtml(question.prompt)} <span class="text-xs font-normal text-slate-500">(${question.points} pts.)</span></legend>
-                <div class="space-y-2 mt-2">
-                  ${question.options.map((option, optionIndex) => `
-                    <label class="flex items-center gap-3 rounded-xl border border-slate-200 p-3 hover:bg-slate-50 cursor-pointer">
-                      <input type="radio" name="exam-question-${question.id}" value="${optionIndex}" ${question.answerIndex === optionIndex ? 'checked' : ''} onchange="scheduleExamAnswerSave()" class="accent-blue-700" />
-                      <span class="text-sm text-slate-700">${escapeExamHtml(option)}</span>
-                    </label>
-                  `).join('')}
-                </div>
+                ${question.questionType === 'open_response' ? `
+                  <textarea name="exam-question-${question.id}" maxlength="10000" rows="6" onchange="scheduleExamAnswerSave()" oninput="scheduleExamAnswerSave()" placeholder="Escribe tu respuesta aquí..." class="mt-2 w-full rounded-xl border border-slate-300 p-3 text-sm text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">${escapeExamHtml(question.answerText || '')}</textarea>
+                ` : `
+                  <div class="space-y-2 mt-2">
+                    ${question.options.map((option, optionIndex) => `
+                      <label class="flex items-center gap-3 rounded-xl border border-slate-200 p-3 hover:bg-slate-50 cursor-pointer">
+                        <input type="radio" name="exam-question-${question.id}" value="${optionIndex}" ${question.answerIndex === optionIndex ? 'checked' : ''} onchange="scheduleExamAnswerSave()" class="accent-blue-700" />
+                        <span class="text-sm text-slate-700">${escapeExamHtml(option)}</span>
+                      </label>
+                    `).join('')}
+                  </div>
+                `}
               </fieldset>
             `).join('')}
             <div class="sticky bottom-2 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
@@ -3390,6 +3501,16 @@
       if (!state.activeExamAttempt) return [];
       const values = form ? new FormData(form) : null;
       return state.activeExamAttempt.questions.map(question => {
+        if (question.questionType === 'open_response') {
+          const answerText = values
+            ? String(values.get(`exam-question-${question.id}`) || '')
+            : question.answerText || '';
+          question.answerText = answerText;
+          return {
+            question_id: question.id,
+            answer_text: answerText
+          };
+        }
         const answer = values
           ? values.get(`exam-question-${question.id}`)
           : question.answerIndex ?? null;
@@ -3478,6 +3599,8 @@
       if (state.activeTab === 'alu-examenes') renderActiveTab();
       if (result.score !== null && result.score !== undefined) {
         showToast(`Examen finalizado. Tu calificación es ${result.score}/10${timedOut || result.status === 'expired' ? ' (tiempo agotado)' : ''}.`);
+      } else if (result.pendingManualReview) {
+        showToast('Examen entregado. La calificación final estará disponible cuando el docente revise tus respuestas abiertas.', 'warning');
       } else {
         showToast('El examen se finalizó, pero no se pudo calcular una calificación.', 'warning');
       }
@@ -4602,6 +4725,7 @@
       const sub = state.subjects.find(x => x.id === subId);
       const teachers = state.users.filter(u => u.role === 'maestro');
       if (!sub) return;
+      const hasAssignedTeacher = teachers.some(teacher => teacher.id === sub.teacherId);
       openModal(`Editar Asignatura • ${sub.name}`, `
         <form onsubmit="submitSoporteEditSubject(event, '${sub.id}')" class="space-y-3 text-xs">
           <div class="grid grid-cols-2 gap-3">
@@ -4622,6 +4746,7 @@
             <div>
               <label class="block font-semibold text-slate-700 mb-1">Docente Titular</label>
               <select id="se-sub-teacher" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl">
+                <option value="" disabled ${hasAssignedTeacher ? '' : 'selected'}>Sin docente asignado</option>
                 ${teachers.map(t => `<option value="${t.id}" ${t.id === sub.teacherId ? 'selected' : ''}>${t.name}</option>`).join('')}
               </select>
             </div>
