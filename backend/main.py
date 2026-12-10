@@ -14,8 +14,9 @@ import tempfile
 import uuid
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import bcrypt
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -147,6 +148,73 @@ def migrate_roles():
                 uploaded_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (uploaded_by) REFERENCES users(id)
             )
+            """
+        )
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS exams (
+                id TEXT PRIMARY KEY,
+                subject_id INTEGER NOT NULL,
+                teacher_id INTEGER NOT NULL,
+                semester_period TEXT NOT NULL,
+                title TEXT NOT NULL,
+                instructions TEXT NOT NULL DEFAULT '',
+                opens_at TEXT NOT NULL,
+                closes_at TEXT NOT NULL,
+                duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+                attempts_allowed INTEGER NOT NULL CHECK (attempts_allowed > 0),
+                status TEXT NOT NULL DEFAULT 'draft'
+                    CHECK (status IN ('draft', 'published')),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                published_at TEXT,
+                FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+                FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS exam_questions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                exam_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                question_type TEXT NOT NULL
+                    CHECK (question_type IN ('multiple_choice', 'true_false')),
+                prompt TEXT NOT NULL,
+                options_json TEXT NOT NULL,
+                correct_index INTEGER NOT NULL CHECK (correct_index >= 0),
+                points REAL NOT NULL CHECK (points > 0),
+                UNIQUE (exam_id, position),
+                FOREIGN KEY (exam_id) REFERENCES exams(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS exam_attempts (
+                id TEXT PRIMARY KEY,
+                exam_id TEXT NOT NULL,
+                student_id INTEGER NOT NULL,
+                attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+                started_at TEXT NOT NULL,
+                submitted_at TEXT,
+                status TEXT NOT NULL DEFAULT 'in_progress'
+                    CHECK (status IN ('in_progress', 'submitted', 'expired')),
+                score REAL,
+                points_earned REAL,
+                total_points REAL,
+                UNIQUE (exam_id, student_id, attempt_number),
+                FOREIGN KEY (exam_id) REFERENCES exams(id) ON DELETE CASCADE,
+                FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS exam_attempt_answers (
+                attempt_id TEXT NOT NULL,
+                question_id INTEGER NOT NULL,
+                answer_index INTEGER NOT NULL CHECK (answer_index >= 0),
+                is_correct INTEGER,
+                points_awarded REAL NOT NULL DEFAULT 0,
+                answered_at TEXT NOT NULL,
+                PRIMARY KEY (attempt_id, question_id),
+                FOREIGN KEY (attempt_id) REFERENCES exam_attempts(id) ON DELETE CASCADE,
+                FOREIGN KEY (question_id) REFERENCES exam_questions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_exams_teacher
+                ON exams (teacher_id, status, opens_at);
+            CREATE INDEX IF NOT EXISTS idx_exam_attempts_student
+                ON exam_attempts (student_id, exam_id, attempt_number);
             """
         )
         conn.execute(
@@ -467,6 +535,41 @@ class PortalStateUpdate(BaseModel):
     revision: int = Field(..., ge=0)
 
 
+class ExamQuestionPayload(BaseModel):
+    question_type: Literal["multiple_choice", "true_false"]
+    prompt: str = Field(..., min_length=1, max_length=2000)
+    options: list[str] = Field(default_factory=list)
+    correct_index: int = Field(..., ge=0)
+    points: float = Field(1, gt=0)
+
+
+class ExamPayload(BaseModel):
+    teacher_id: int
+    subject_id: int
+    semester_period: str = Field(..., min_length=1, max_length=50)
+    title: str = Field(..., min_length=1, max_length=200)
+    instructions: str = Field("", max_length=5000)
+    opens_at: datetime
+    closes_at: datetime
+    duration_minutes: int = Field(..., ge=1)
+    attempts_allowed: int = Field(..., ge=1)
+    questions: list[ExamQuestionPayload] = Field(..., min_length=1)
+
+
+class ExamStudentPayload(BaseModel):
+    student_id: int
+
+
+class ExamAnswerPayload(BaseModel):
+    question_id: int
+    answer_index: Optional[int] = Field(None, ge=0)
+
+
+class ExamAnswersPayload(BaseModel):
+    student_id: int
+    answers: list[ExamAnswerPayload]
+
+
 PORTAL_STATE_RESOURCES = {
     "assignments",
     "libraryBooks",
@@ -784,6 +887,681 @@ def delete_library_book(book_id: str):
         logger.exception("No se pudo eliminar el archivo PDF del libro %s", book_id)
         raise HTTPException(status_code=500, detail="El libro se eliminó, pero no se pudo borrar su archivo PDF.") from error
     return {"message": "Libro eliminado correctamente."}
+
+
+def _utc_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise HTTPException(status_code=422, detail="Las fechas del examen deben incluir zona horaria.")
+    return value.astimezone(timezone.utc)
+
+
+def _stored_datetime(value: datetime) -> str:
+    return _utc_datetime(value).isoformat()
+
+
+def _parse_stored_datetime(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _exam_deadline(exam: sqlite3.Row, started_at: str) -> datetime:
+    timed_deadline = _parse_stored_datetime(started_at) + timedelta(minutes=exam["duration_minutes"])
+    return min(timed_deadline, _parse_stored_datetime(exam["closes_at"]))
+
+
+def _exam_record(conn: sqlite3.Connection, exam_id: str) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT e.*, s.name AS subject_name, s.code AS subject_code,
+               u.full_name AS teacher_name
+        FROM exams e
+        JOIN subjects s ON s.id = e.subject_id
+        JOIN users u ON u.id = e.teacher_id
+        WHERE e.id = ?
+        """,
+        (exam_id,),
+    ).fetchone()
+
+
+def _normalise_exam_questions(questions: list[ExamQuestionPayload]) -> list[dict[str, Any]]:
+    if not questions:
+        raise HTTPException(status_code=400, detail="Agrega al menos un reactivo al examen.")
+
+    result = []
+    for position, question in enumerate(questions):
+        prompt = question.prompt.strip()
+        if not prompt:
+            raise HTTPException(status_code=400, detail=f"El reactivo {position + 1} no tiene pregunta.")
+
+        if question.question_type == "true_false":
+            options = ["Verdadero", "Falso"]
+            if question.correct_index not in (0, 1):
+                raise HTTPException(status_code=400, detail=f"Selecciona la respuesta correcta del reactivo {position + 1}.")
+        else:
+            options = [option.strip() for option in question.options]
+            if len(options) < 2 or any(not option for option in options):
+                raise HTTPException(status_code=400, detail=f"El reactivo {position + 1} requiere al menos dos opciones completas.")
+            if question.correct_index >= len(options):
+                raise HTTPException(status_code=400, detail=f"La respuesta correcta del reactivo {position + 1} no es válida.")
+
+        result.append({
+            "position": position,
+            "question_type": question.question_type,
+            "prompt": prompt,
+            "options": options,
+            "correct_index": question.correct_index,
+            "points": question.points,
+        })
+    return result
+
+
+def _insert_exam_questions(
+    conn: sqlite3.Connection,
+    exam_id: str,
+    questions: list[dict[str, Any]],
+) -> None:
+    conn.executemany(
+        """
+        INSERT INTO exam_questions (
+            exam_id, position, question_type, prompt, options_json, correct_index, points
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                exam_id,
+                question["position"],
+                question["question_type"],
+                question["prompt"],
+                json.dumps(question["options"], ensure_ascii=False),
+                question["correct_index"],
+                question["points"],
+            )
+            for question in questions
+        ],
+    )
+
+
+def _exam_questions(
+    conn: sqlite3.Connection,
+    exam_id: str,
+    include_answer_key: bool,
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT id, position, question_type, prompt, options_json, correct_index, points
+        FROM exam_questions
+        WHERE exam_id = ?
+        ORDER BY position
+        """,
+        (exam_id,),
+    ).fetchall()
+    result = []
+    for row in rows:
+        question = {
+            "id": row["id"],
+            "position": row["position"],
+            "questionType": row["question_type"],
+            "prompt": row["prompt"],
+            "options": json.loads(row["options_json"]),
+            "points": row["points"],
+        }
+        if include_answer_key:
+            question["correctIndex"] = row["correct_index"]
+        result.append(question)
+    return result
+
+
+def _attempt_result(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "attemptNumber": row["attempt_number"],
+        "status": row["status"],
+        "startedAt": row["started_at"],
+        "submittedAt": row["submitted_at"],
+        "score": row["score"],
+        "pointsEarned": row["points_earned"],
+        "totalPoints": row["total_points"],
+    }
+
+
+def _exam_attempt_evidence(
+    conn: sqlite3.Connection,
+    exam_id: str,
+) -> list[dict[str, Any]]:
+    attempts = conn.execute(
+        """
+        SELECT a.*, u.full_name AS student_name, p.student_code
+        FROM exam_attempts a
+        JOIN users u ON u.id = a.student_id
+        LEFT JOIN student_profiles p ON p.user_id = a.student_id
+        WHERE a.exam_id = ?
+        ORDER BY a.started_at, u.full_name, a.attempt_number
+        """,
+        (exam_id,),
+    ).fetchall()
+    evidence = []
+    for attempt in attempts:
+        answer_rows = conn.execute(
+            """
+            SELECT a.question_id, a.answer_index, a.is_correct, a.points_awarded,
+                   q.prompt, q.options_json, q.correct_index
+            FROM exam_attempt_answers a
+            JOIN exam_questions q ON q.id = a.question_id
+            WHERE a.attempt_id = ?
+            """,
+            (attempt["id"],),
+        ).fetchall()
+        answer_by_question = {row["question_id"]: row for row in answer_rows}
+        answers = []
+        for question in conn.execute(
+            "SELECT id, prompt, options_json, correct_index, points FROM exam_questions WHERE exam_id = ? ORDER BY position",
+            (exam_id,),
+        ).fetchall():
+            saved = answer_by_question.get(question["id"])
+            options = json.loads(question["options_json"])
+            answers.append({
+                "questionId": question["id"],
+                "prompt": question["prompt"],
+                "answer": options[saved["answer_index"]] if saved else "Sin responder",
+                "correctAnswer": options[question["correct_index"]],
+                "isCorrect": bool(saved["is_correct"]) if saved else False,
+                "pointsAwarded": saved["points_awarded"] if saved else 0,
+                "points": question["points"],
+            })
+        item = _attempt_result(attempt)
+        item.update({
+            "studentId": attempt["student_id"],
+            "studentName": attempt["student_name"],
+            "studentCode": attempt["student_code"] or "",
+            "answers": answers,
+        })
+        evidence.append(item)
+    return evidence
+
+
+def _exam_response(
+    conn: sqlite3.Connection,
+    exam: sqlite3.Row,
+    role_id: int,
+    user_id: int,
+) -> dict[str, Any]:
+    result = {
+        "id": exam["id"],
+        "subjectId": exam["subject_id"],
+        "subjectName": exam["subject_name"],
+        "subjectCode": exam["subject_code"],
+        "teacherId": exam["teacher_id"],
+        "teacherName": exam["teacher_name"],
+        "semesterPeriod": exam["semester_period"],
+        "title": exam["title"],
+        "instructions": exam["instructions"],
+        "opensAt": exam["opens_at"],
+        "closesAt": exam["closes_at"],
+        "durationMinutes": exam["duration_minutes"],
+        "attemptsAllowed": exam["attempts_allowed"],
+        "status": exam["status"],
+        "createdAt": exam["created_at"],
+        "publishedAt": exam["published_at"],
+        "questionsCount": conn.execute(
+            "SELECT COUNT(*) FROM exam_questions WHERE exam_id = ?", (exam["id"],)
+        ).fetchone()[0],
+    }
+
+    if role_id == 1:
+        attempts = conn.execute(
+            """
+            SELECT id, attempt_number, status, started_at, submitted_at, score,
+                   points_earned, total_points
+            FROM exam_attempts
+            WHERE exam_id = ? AND student_id = ?
+            ORDER BY attempt_number
+            """,
+            (exam["id"], user_id),
+        ).fetchall()
+        result["attempts"] = [_attempt_result(attempt) for attempt in attempts]
+        result["attemptsUsed"] = len(attempts)
+        result["attemptsRemaining"] = max(0, exam["attempts_allowed"] - len(attempts))
+        active = next((attempt for attempt in attempts if attempt["status"] == "in_progress"), None)
+        result["activeAttempt"] = None
+        if active:
+            deadline = _exam_deadline(exam, active["started_at"])
+            result["activeAttempt"] = {
+                "id": active["id"],
+                "startedAt": active["started_at"],
+                "deadlineAt": deadline.isoformat(),
+            }
+    else:
+        result["questions"] = _exam_questions(conn, exam["id"], include_answer_key=True)
+        result["attempts"] = _exam_attempt_evidence(conn, exam["id"])
+    return result
+
+
+def _validate_exam_teacher(
+    conn: sqlite3.Connection,
+    teacher_id: int,
+    subject_id: int,
+    semester_period: str,
+) -> None:
+    teacher = conn.execute(
+        "SELECT id FROM users WHERE id = ? AND role_id = 2 AND is_active = 1",
+        (teacher_id,),
+    ).fetchone()
+    if not teacher:
+        raise HTTPException(status_code=403, detail="Solo un docente activo puede crear este examen.")
+    assignment = conn.execute(
+        """
+        SELECT 1 FROM schedules
+        WHERE user_id = ? AND subject_id = ? AND semester_period = ?
+        LIMIT 1
+        """,
+        (teacher_id, subject_id, semester_period),
+    ).fetchone()
+    if not assignment:
+        raise HTTPException(status_code=403, detail="La materia y el periodo no están asignados a este docente.")
+
+
+def _validated_exam_data(conn: sqlite3.Connection, payload: ExamPayload) -> dict[str, Any]:
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="El examen requiere un título.")
+    opens_at = _utc_datetime(payload.opens_at)
+    closes_at = _utc_datetime(payload.closes_at)
+    if closes_at <= opens_at:
+        raise HTTPException(status_code=400, detail="La fecha de cierre debe ser posterior a la apertura.")
+    semester_period = payload.semester_period.strip()
+    _validate_exam_teacher(conn, payload.teacher_id, payload.subject_id, semester_period)
+    return {
+        "title": title,
+        "instructions": payload.instructions.strip(),
+        "opens_at": opens_at.isoformat(),
+        "closes_at": closes_at.isoformat(),
+        "questions": _normalise_exam_questions(payload.questions),
+    }
+
+
+@app.get("/api/exams")
+def get_exams(user_id: int):
+    with get_db() as conn:
+        user = conn.execute(
+            "SELECT id, role_id FROM users WHERE id = ? AND is_active = 1",
+            (user_id,),
+        ).fetchone()
+        if not user:
+            raise HTTPException(status_code=403, detail="La cuenta no está activa.")
+
+        role_id = user["role_id"]
+        if role_id == 2:
+            rows = conn.execute(
+                """
+                SELECT e.*, s.name AS subject_name, s.code AS subject_code,
+                       u.full_name AS teacher_name
+                FROM exams e
+                JOIN subjects s ON s.id = e.subject_id
+                JOIN users u ON u.id = e.teacher_id
+                WHERE e.teacher_id = ?
+                ORDER BY e.opens_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        elif role_id == 1:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT e.*, s.name AS subject_name, s.code AS subject_code,
+                       u.full_name AS teacher_name
+                FROM exams e
+                JOIN subjects s ON s.id = e.subject_id
+                JOIN users u ON u.id = e.teacher_id
+                JOIN student_grades g ON g.subject_id = e.subject_id
+                    AND g.semester_period = e.semester_period
+                    AND g.user_id = ?
+                WHERE e.status = 'published'
+                ORDER BY e.opens_at
+                """,
+                (user_id,),
+            ).fetchall()
+        elif role_id in (3, 4, 5):
+            rows = conn.execute(
+                """
+                SELECT e.*, s.name AS subject_name, s.code AS subject_code,
+                       u.full_name AS teacher_name
+                FROM exams e
+                JOIN subjects s ON s.id = e.subject_id
+                JOIN users u ON u.id = e.teacher_id
+                ORDER BY e.created_at DESC
+                """
+            ).fetchall()
+        else:
+            raise HTTPException(status_code=403, detail="Este perfil no puede consultar exámenes.")
+
+        return [_exam_response(conn, exam, role_id, user_id) for exam in rows]
+
+
+@app.post("/api/exams", status_code=201)
+def create_exam(payload: ExamPayload):
+    with get_db() as conn:
+        values = _validated_exam_data(conn, payload)
+        exam_id = f"EX-{uuid.uuid4().hex}"
+        conn.execute(
+            """
+            INSERT INTO exams (
+                id, subject_id, teacher_id, semester_period, title, instructions,
+                opens_at, closes_at, duration_minutes, attempts_allowed
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                exam_id,
+                payload.subject_id,
+                payload.teacher_id,
+                payload.semester_period.strip(),
+                values["title"],
+                values["instructions"],
+                values["opens_at"],
+                values["closes_at"],
+                payload.duration_minutes,
+                payload.attempts_allowed,
+            ),
+        )
+        _insert_exam_questions(conn, exam_id, values["questions"])
+        conn.commit()
+        return {"id": exam_id, "status": "draft", "message": "Examen guardado como borrador."}
+
+
+@app.put("/api/exams/{exam_id}")
+def update_exam(exam_id: str, payload: ExamPayload):
+    with get_db() as conn:
+        exam = conn.execute(
+            "SELECT teacher_id, status FROM exams WHERE id = ?", (exam_id,)
+        ).fetchone()
+        if not exam:
+            raise HTTPException(status_code=404, detail="Examen no encontrado.")
+        if exam["teacher_id"] != payload.teacher_id:
+            raise HTTPException(status_code=403, detail="El examen no pertenece a este docente.")
+        if exam["status"] != "draft":
+            raise HTTPException(status_code=409, detail="Solo se pueden modificar exámenes en borrador.")
+
+        values = _validated_exam_data(conn, payload)
+        conn.execute(
+            """
+            UPDATE exams
+            SET subject_id = ?, semester_period = ?, title = ?, instructions = ?,
+                opens_at = ?, closes_at = ?, duration_minutes = ?, attempts_allowed = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                payload.subject_id,
+                payload.semester_period.strip(),
+                values["title"],
+                values["instructions"],
+                values["opens_at"],
+                values["closes_at"],
+                payload.duration_minutes,
+                payload.attempts_allowed,
+                exam_id,
+            ),
+        )
+        conn.execute("DELETE FROM exam_questions WHERE exam_id = ?", (exam_id,))
+        _insert_exam_questions(conn, exam_id, values["questions"])
+        conn.commit()
+    return {"id": exam_id, "status": "draft", "message": "Borrador actualizado."}
+
+
+@app.post("/api/exams/{exam_id}/publish")
+def publish_exam(exam_id: str, teacher_id: int):
+    with get_db() as conn:
+        exam = conn.execute(
+            "SELECT teacher_id, subject_id, semester_period, status FROM exams WHERE id = ?",
+            (exam_id,),
+        ).fetchone()
+        if not exam:
+            raise HTTPException(status_code=404, detail="Examen no encontrado.")
+        if exam["teacher_id"] != teacher_id:
+            raise HTTPException(status_code=403, detail="El examen no pertenece a este docente.")
+        _validate_exam_teacher(conn, teacher_id, exam["subject_id"], exam["semester_period"])
+        if exam["status"] != "draft":
+            raise HTTPException(status_code=409, detail="El examen ya fue publicado.")
+        if conn.execute(
+            "SELECT 1 FROM exam_questions WHERE exam_id = ? LIMIT 1", (exam_id,)
+        ).fetchone() is None:
+            raise HTTPException(status_code=400, detail="Agrega reactivos antes de publicar el examen.")
+        conn.execute(
+            """
+            UPDATE exams
+            SET status = 'published', published_at = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (datetime.now(timezone.utc).isoformat(), exam_id),
+        )
+        conn.commit()
+    return {"id": exam_id, "status": "published", "message": "Examen publicado."}
+
+
+def _student_attempt_payload(
+    conn: sqlite3.Connection,
+    attempt: sqlite3.Row,
+    exam: sqlite3.Row,
+) -> dict[str, Any]:
+    answers = conn.execute(
+        "SELECT question_id, answer_index FROM exam_attempt_answers WHERE attempt_id = ?",
+        (attempt["id"],),
+    ).fetchall()
+    answer_by_question = {row["question_id"]: row["answer_index"] for row in answers}
+    return {
+        "id": attempt["id"],
+        "examId": attempt["exam_id"],
+        "attemptNumber": attempt["attempt_number"],
+        "startedAt": attempt["started_at"],
+        "deadlineAt": _exam_deadline(exam, attempt["started_at"]).isoformat(),
+        "title": exam["title"],
+        "instructions": exam["instructions"],
+        "questions": [
+            {
+                **question,
+                "answerIndex": answer_by_question.get(question["id"]),
+            }
+            for question in _exam_questions(conn, exam["id"], include_answer_key=False)
+        ],
+    }
+
+
+def _finalize_exam_attempt(
+    conn: sqlite3.Connection,
+    attempt: sqlite3.Row,
+    status: str,
+) -> dict[str, Any]:
+    questions = conn.execute(
+        "SELECT id, correct_index, points FROM exam_questions WHERE exam_id = ?",
+        (attempt["exam_id"],),
+    ).fetchall()
+    answers = conn.execute(
+        "SELECT question_id, answer_index FROM exam_attempt_answers WHERE attempt_id = ?",
+        (attempt["id"],),
+    ).fetchall()
+    answer_by_question = {row["question_id"]: row["answer_index"] for row in answers}
+
+    earned = 0.0
+    total = sum(question["points"] for question in questions)
+    for question in questions:
+        answer_index = answer_by_question.get(question["id"])
+        correct = answer_index == question["correct_index"] if answer_index is not None else False
+        points = question["points"] if correct else 0.0
+        earned += points
+        conn.execute(
+            """
+            UPDATE exam_attempt_answers
+            SET is_correct = ?, points_awarded = ?
+            WHERE attempt_id = ? AND question_id = ?
+            """,
+            (int(correct), points, attempt["id"], question["id"]),
+        )
+
+    score = round((earned / total) * 10, 2) if total else 0.0
+    submitted_at = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        UPDATE exam_attempts
+        SET status = ?, submitted_at = ?, score = ?, points_earned = ?, total_points = ?
+        WHERE id = ?
+        """,
+        (status, submitted_at, score, earned, total, attempt["id"]),
+    )
+    updated = conn.execute("SELECT * FROM exam_attempts WHERE id = ?", (attempt["id"],)).fetchone()
+    result = _attempt_result(updated)
+    result["finished"] = True
+    return result
+
+
+@app.post("/api/exams/{exam_id}/attempts", status_code=201)
+def start_exam_attempt(exam_id: str, payload: ExamStudentPayload):
+    with get_db() as conn:
+        student = conn.execute(
+            "SELECT id FROM users WHERE id = ? AND role_id = 1 AND is_active = 1",
+            (payload.student_id,),
+        ).fetchone()
+        if not student:
+            raise HTTPException(status_code=403, detail="Solo un alumno activo puede iniciar el examen.")
+        exam = _exam_record(conn, exam_id)
+        if not exam or exam["status"] != "published":
+            raise HTTPException(status_code=404, detail="Examen no disponible.")
+        enrolled = conn.execute(
+            """
+            SELECT 1 FROM student_grades
+            WHERE user_id = ? AND subject_id = ? AND semester_period = ?
+            """,
+            (payload.student_id, exam["subject_id"], exam["semester_period"]),
+        ).fetchone()
+        if not enrolled:
+            raise HTTPException(status_code=403, detail="No estás inscrito en la materia de este examen.")
+
+        now = datetime.now(timezone.utc)
+        active = conn.execute(
+            """
+            SELECT * FROM exam_attempts
+            WHERE exam_id = ? AND student_id = ? AND status = 'in_progress'
+            ORDER BY attempt_number DESC LIMIT 1
+            """,
+            (exam_id, payload.student_id),
+        ).fetchone()
+        if active:
+            if now > _exam_deadline(exam, active["started_at"]):
+                result = _finalize_exam_attempt(conn, active, "expired")
+                conn.commit()
+                return result
+            return _student_attempt_payload(conn, active, exam)
+
+        opens_at = _parse_stored_datetime(exam["opens_at"])
+        closes_at = _parse_stored_datetime(exam["closes_at"])
+        if now < opens_at or now > closes_at:
+            raise HTTPException(status_code=409, detail="El examen no está dentro de su periodo disponible.")
+
+        attempts_used = conn.execute(
+            "SELECT COUNT(*) FROM exam_attempts WHERE exam_id = ? AND student_id = ?",
+            (exam_id, payload.student_id),
+        ).fetchone()[0]
+        if attempts_used >= exam["attempts_allowed"]:
+            raise HTTPException(status_code=409, detail="Ya utilizaste todos los intentos permitidos.")
+
+        attempt_id = uuid.uuid4().hex
+        started_at = now.isoformat()
+        conn.execute(
+            """
+            INSERT INTO exam_attempts (id, exam_id, student_id, attempt_number, started_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (attempt_id, exam_id, payload.student_id, attempts_used + 1, started_at),
+        )
+        conn.commit()
+        attempt = conn.execute("SELECT * FROM exam_attempts WHERE id = ?", (attempt_id,)).fetchone()
+        return _student_attempt_payload(conn, attempt, exam)
+
+
+def _attempt_for_student(
+    conn: sqlite3.Connection,
+    attempt_id: str,
+    student_id: int,
+) -> tuple[sqlite3.Row, sqlite3.Row]:
+    student = conn.execute(
+        "SELECT id FROM users WHERE id = ? AND role_id = 1 AND is_active = 1",
+        (student_id,),
+    ).fetchone()
+    if not student:
+        raise HTTPException(status_code=403, detail="La cuenta de alumno no está activa.")
+    attempt = conn.execute(
+        "SELECT * FROM exam_attempts WHERE id = ? AND student_id = ?",
+        (attempt_id, student_id),
+    ).fetchone()
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Intento de examen no encontrado.")
+    exam = _exam_record(conn, attempt["exam_id"])
+    return attempt, exam
+
+
+@app.put("/api/exam-attempts/{attempt_id}/answers")
+def save_exam_answers(attempt_id: str, payload: ExamAnswersPayload):
+    with get_db() as conn:
+        attempt, exam = _attempt_for_student(conn, attempt_id, payload.student_id)
+        if attempt["status"] != "in_progress":
+            raise HTTPException(status_code=409, detail="Este intento ya fue enviado.")
+        if datetime.now(timezone.utc) > _exam_deadline(exam, attempt["started_at"]):
+            result = _finalize_exam_attempt(conn, attempt, "expired")
+            conn.commit()
+            return result
+
+        questions = {
+            row["id"]: row
+            for row in conn.execute(
+                "SELECT id, options_json FROM exam_questions WHERE exam_id = ?",
+                (attempt["exam_id"],),
+            ).fetchall()
+        }
+        seen = set()
+        answered_at = datetime.now(timezone.utc).isoformat()
+        for answer in payload.answers:
+            if answer.question_id in seen:
+                raise HTTPException(status_code=400, detail="No envíes respuestas duplicadas para el mismo reactivo.")
+            seen.add(answer.question_id)
+            question = questions.get(answer.question_id)
+            if not question:
+                raise HTTPException(status_code=400, detail="El examen incluye un reactivo inválido.")
+            if answer.answer_index is None:
+                conn.execute(
+                    "DELETE FROM exam_attempt_answers WHERE attempt_id = ? AND question_id = ?",
+                    (attempt_id, answer.question_id),
+                )
+                continue
+            options = json.loads(question["options_json"])
+            if answer.answer_index >= len(options):
+                raise HTTPException(status_code=400, detail="Una respuesta seleccionada no es válida.")
+            conn.execute(
+                """
+                INSERT INTO exam_attempt_answers (
+                    attempt_id, question_id, answer_index, answered_at
+                ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(attempt_id, question_id) DO UPDATE SET
+                    answer_index = excluded.answer_index,
+                    answered_at = excluded.answered_at,
+                    is_correct = NULL,
+                    points_awarded = 0
+                """,
+                (attempt_id, answer.question_id, answer.answer_index, answered_at),
+            )
+        conn.commit()
+    return {"saved": True, "savedAt": answered_at}
+
+
+@app.post("/api/exam-attempts/{attempt_id}/submit")
+def submit_exam_attempt(attempt_id: str, payload: ExamStudentPayload):
+    with get_db() as conn:
+        attempt, exam = _attempt_for_student(conn, attempt_id, payload.student_id)
+        if attempt["status"] != "in_progress":
+            return _attempt_result(attempt)
+        status = (
+            "expired"
+            if datetime.now(timezone.utc) > _exam_deadline(exam, attempt["started_at"])
+            else "submitted"
+        )
+        result = _finalize_exam_attempt(conn, attempt, status)
+        conn.commit()
+    return result
 
 ## @}
 

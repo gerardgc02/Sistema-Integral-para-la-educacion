@@ -30,6 +30,7 @@
               accent: '#0284C7',
             }
           }
+
         }
       }
     }
@@ -315,6 +316,24 @@
 
       assignments: [],
 
+      exams: [],
+
+      activeExamAttempt: null,
+
+      examEditingId: null,
+
+      examQuestionCounter: 0,
+
+      examTimerInterval: null,
+
+      examPollingInterval: null,
+
+      examAutosaveTimer: null,
+
+      examSavePromise: null,
+
+      examSubmitting: false,
+
       libraryBooks: [],
 
       studentRecords: [],
@@ -588,6 +607,55 @@
       return name.trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase();
     }
 
+    async function loadExamsForUser(user = state.currentUser) {
+      if (!user?.dbId) {
+        state.exams = [];
+        return;
+      }
+      state.exams = await apiRequest(`exams?user_id=${encodeURIComponent(user.dbId)}`);
+      updateExamNavBadge();
+    }
+
+    function getStudentExamAlertCount() {
+      const now = Date.now();
+      return state.exams.filter(exam =>
+        exam.status === 'published' &&
+        Date.parse(exam.closesAt) >= now &&
+        (exam.activeAttempt || exam.attemptsRemaining > 0)
+      ).length;
+    }
+
+    function updateExamNavBadge() {
+      const badge = document.querySelector('#nav-alu-examenes [data-exam-alert-count]');
+      if (!badge) return;
+      const count = getStudentExamAlertCount();
+      badge.textContent = String(count);
+      badge.classList.toggle('hidden', count === 0);
+    }
+
+    function startExamAlertPolling(user) {
+      clearInterval(state.examPollingInterval);
+      state.examPollingInterval = null;
+      if (user.role !== 'alumno') return;
+
+      state.examPollingInterval = setInterval(async () => {
+        const previousCount = getStudentExamAlertCount();
+        try {
+          await loadExamsForUser(user);
+          const currentCount = getStudentExamAlertCount();
+          if (currentCount > previousCount) {
+            showToast('Tu docente publicó un examen nuevo. Revisa Mis Exámenes.', 'warning');
+          }
+          if (!state.activeExamAttempt && ['alu-inicio', 'alu-examenes'].includes(state.activeTab)) renderActiveTab();
+        } catch (error) {
+          console.error('Error al actualizar los avisos de examen:', error);
+          if (['alu-inicio', 'alu-examenes'].includes(state.activeTab)) {
+            showToast(`No se pudieron actualizar los exámenes: ${error.message}`, 'warning');
+          }
+        }
+      }, 60000);
+    }
+
     async function loadPortalData() {
       const [users, students, subjects, schedules, grades, auditLogs, portalState, libraryBooks] = await Promise.all([
         apiRequest('users'),
@@ -722,6 +790,7 @@
       await loadPortalData();
       const user = state.users.find(item => item.dbId === session.id);
       if (!user) throw new Error('La cuenta autenticada ya no está disponible en el padrón.');
+      await loadExamsForUser(user);
       loginAsUser(user);
     }
 
@@ -766,9 +835,22 @@
 
       updateNoticesPreview();
       buildNavigationForRole(user.role);
+      startExamAlertPolling(user);
+      const pendingExamCount = user.role === 'alumno' ? getStudentExamAlertCount() : 0;
+      if (pendingExamCount) {
+        setTimeout(() => {
+          showToast(`Tienes ${pendingExamCount} examen(es) próximos o disponibles.`, 'warning');
+        }, 250);
+      }
     }
 
     function logout() {
+      clearInterval(state.examPollingInterval);
+      clearInterval(state.examTimerInterval);
+      clearTimeout(state.examAutosaveTimer);
+      state.examPollingInterval = null;
+      state.examTimerInterval = null;
+      state.activeExamAttempt = null;
       state.currentUser = null;
       sessionStorage.removeItem(SESSION_KEY);
       document.getElementById('app-view').classList.add('hidden');
@@ -790,6 +872,7 @@
       control: [
         { id: 'ce-dashboard', label: 'Panel Control Escolar', icon: 'fa-solid fa-gauge-high' },
         { id: 'ce-carga', label: 'Carga de Materias y Grupos', icon: 'fa-solid fa-book-bookmark' },
+        { id: 'ce-examenes', label: 'Exámenes y Evidencias', icon: 'fa-solid fa-clipboard-check' },
         { id: 'ce-calificaciones', label: 'Actas y Calificaciones', icon: 'fa-solid fa-file-signature' },
         { id: 'ce-tramites', label: 'Trámites y Constancias', icon: 'fa-solid fa-stamp' },
         { id: 'ce-expedientes', label: 'Expediente Digital Alumno', icon: 'fa-solid fa-id-card-clip' },
@@ -799,6 +882,7 @@
         { id: 'dir-dashboard', label: 'Dashboard Ejecutivo', icon: 'fa-solid fa-chart-pie' },
         { id: 'dir-alertas', label: 'Alertas Tempranas (Riesgo)', icon: 'fa-solid fa-triangle-exclamation' },
         { id: 'dir-supervision', label: 'Supervisión Académica 360°', icon: 'fa-solid fa-eye' },
+        { id: 'dir-examenes', label: 'Evidencias de Exámenes', icon: 'fa-solid fa-clipboard-list' },
         { id: 'dir-comunicados', label: 'Comunicados y Calendario', icon: 'fa-solid fa-bullhorn' },
         { id: 'biblioteca', label: 'Biblioteca Virtual (Consulta)', icon: 'fa-solid fa-book-open-reader' }
       ],
@@ -806,6 +890,7 @@
         { id: 'doc-horario', label: 'Mi Horario y Clases', icon: 'fa-solid fa-calendar-week' },
         { id: 'doc-asistencia', label: 'Pase de Lista Digital', icon: 'fa-solid fa-clipboard-user' },
         { id: 'doc-tareas', label: 'Tareas y Material Didáctico', icon: 'fa-solid fa-list-check' },
+        { id: 'doc-examenes', label: 'Exámenes', icon: 'fa-solid fa-file-circle-question' },
         { id: 'doc-calificar', label: 'Captura de Calificaciones', icon: 'fa-solid fa-pen-to-square' },
         { id: 'biblioteca', label: 'Biblioteca Virtual (Consulta)', icon: 'fa-solid fa-book-open-reader' },
         { id: 'sup-biblioteca', label: 'Subir libro a Biblioteca', icon: 'fa-solid fa-file-arrow-up' }
@@ -813,12 +898,14 @@
       alumno: [
         { id: 'alu-inicio', label: 'Mis Materias y Horario', icon: 'fa-solid fa-graduation-cap' },
         { id: 'alu-tareas', label: 'Portal de Tareas y Guías', icon: 'fa-solid fa-cloud-arrow-up' },
+        { id: 'alu-examenes', label: 'Mis Exámenes', icon: 'fa-solid fa-file-circle-question' },
         { id: 'alu-boleta', label: 'Boleta y Asistencias', icon: 'fa-solid fa-award' },
         { id: 'alu-tramites', label: 'Solicitar Trámite', icon: 'fa-solid fa-file-lines' },
         { id: 'biblioteca', label: 'Biblioteca Virtual (Consulta)', icon: 'fa-solid fa-book-open-reader' }
       ],
       soporte: [
         { id: 'sup-usuarios', label: 'Usuarios y Contraseñas', icon: 'fa-solid fa-users-gear' },
+        { id: 'sup-examenes', label: 'Todos los Exámenes', icon: 'fa-solid fa-clipboard-check' },
         { id: 'sup-biblioteca', label: 'Gestión Biblioteca PDF', icon: 'fa-solid fa-file-pdf' },
         { id: 'sup-editor', label: 'Control Total de Datos', icon: 'fa-solid fa-database' },
         { id: 'sup-logs', label: 'Bitácora y Respaldos', icon: 'fa-solid fa-terminal' },
@@ -834,6 +921,7 @@
           class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition cursor-pointer text-left">
           <i class="${item.icon} w-5 text-center"></i>
           <span class="truncate">${item.label}</span>
+          ${item.id === 'alu-examenes' ? `<span data-exam-alert-count class="ml-auto px-2 py-0.5 rounded-full bg-amber-400 text-amber-950 text-[10px] font-extrabold ${getStudentExamAlertCount() ? '' : 'hidden'}">${getStudentExamAlertCount()}</span>` : ''}
         </button>
       `).join('');
 
@@ -879,6 +967,11 @@
           subEl.innerText = 'Asignación de asignaturas a docentes e inscripción de estudiantes';
           main.innerHTML = renderControlCargaMaterias();
           break;
+        case 'ce-examenes':
+          titleEl.innerText = 'Control Escolar • Evidencias de Exámenes';
+          subEl.innerText = 'Consulta exámenes publicados, respuestas y calificaciones de todos los grupos';
+          main.innerHTML = renderExamEvidence();
+          break;
         case 'ce-calificaciones':
           titleEl.innerText = 'Bitácora de Calificaciones y Actas';
           subEl.innerText = 'Consulta y rectificación oficial de evaluaciones parciales';
@@ -912,6 +1005,11 @@
           subEl.innerText = 'Auditoría en tiempo real de horarios, grupos, actas y trámites';
           main.innerHTML = renderDirectivoSupervision();
           break;
+        case 'dir-examenes':
+          titleEl.innerText = 'Dirección • Evidencias de Exámenes';
+          subEl.innerText = 'Consulta integral de exámenes, intentos, respuestas y resultados';
+          main.innerHTML = renderExamEvidence();
+          break;
         case 'dir-comunicados':
           titleEl.innerText = 'Comunicados Institucionales y Calendario';
           subEl.innerText = 'Difusión oficial para docentes, alumnos y administrativos';
@@ -934,6 +1032,12 @@
           subEl.innerText = 'Publica actividades con archivos de apoyo y evalúa documentos entregados';
           main.innerHTML = renderMaestroTareas();
           break;
+        case 'doc-examenes':
+          titleEl.innerText = 'Exámenes • Creación y Seguimiento';
+          subEl.innerText = 'Crea, programa y publica exámenes para tus grupos';
+          main.innerHTML = renderMaestroExamenes();
+          initializeExamQuestionEditor();
+          break;
         case 'doc-calificar':
           titleEl.innerText = 'Captura de Calificaciones Parciales';
           subEl.innerText = 'Registro de evaluaciones de grupos asignados';
@@ -950,6 +1054,12 @@
           titleEl.innerText = 'Portal de Tareas y Material Didáctico';
           subEl.innerText = 'Descarga el material de apoyo de tus profesores y sube tus documentos de entrega';
           main.innerHTML = renderAlumnoTareas();
+          break;
+        case 'alu-examenes':
+          titleEl.innerText = 'Mis Exámenes';
+          subEl.innerText = 'Revisa alertas, periodos disponibles, tiempo restante y calificaciones';
+          main.innerHTML = renderAlumnoExamenes();
+          if (state.activeExamAttempt) startExamTimer();
           break;
         case 'alu-boleta':
           titleEl.innerText = 'Mi Boleta de Calificaciones y Asistencias';
@@ -974,6 +1084,11 @@
           titleEl.innerText = 'Soporte Técnico • Usuarios y Contraseñas';
           subEl.innerText = 'Creación de cuentas, asignación de contraseñas y control de acceso';
           main.innerHTML = renderSoporteUsuarios();
+          break;
+        case 'sup-examenes':
+          titleEl.innerText = 'Soporte Técnico • Evidencias de Exámenes';
+          subEl.innerText = 'Consulta global de exámenes y registros de evaluación';
+          main.innerHTML = renderExamEvidence();
           break;
         case 'sup-biblioteca':
           titleEl.innerText = state.currentUser.role === 'maestro'
@@ -2641,6 +2756,383 @@
       `;
     }
 
+    function escapeExamHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, char => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+      })[char]);
+    }
+
+    function getTeacherExamTargets() {
+      const targets = [];
+      state.subjects
+        .filter(subject => subject.teacherId === state.currentUser.id)
+        .forEach(subject => {
+          [...new Set(subject.horario.map(slot => slot.periodo).filter(Boolean))].forEach(period => {
+            targets.push({
+              subjectId: subject.id,
+              period,
+              label: `${subject.clave} • ${subject.name} (${subject.grupo} • ${period})`
+            });
+          });
+        });
+      return targets;
+    }
+
+    function formatExamDate(value) {
+      return new Date(value).toLocaleString('es-MX', {
+        dateStyle: 'medium',
+        timeStyle: 'short'
+      });
+    }
+
+    function toDateTimeLocal(value) {
+      if (!value) return '';
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return '';
+      return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 16);
+    }
+
+    function renderExamEvidenceCards(exams, teacherControls = false) {
+      if (!exams.length) {
+        return '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">Aún no hay exámenes registrados.</div>';
+      }
+
+      return exams.map(exam => `
+        <article class="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div>
+              <span class="inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold ${exam.status === 'published' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                ${exam.status === 'published' ? 'Publicado' : 'Borrador'}
+              </span>
+              <h4 class="font-bold text-slate-900 mt-1">${escapeExamHtml(exam.title)}</h4>
+              <p class="text-xs text-slate-500">${escapeExamHtml(exam.subjectName)} • ${escapeExamHtml(exam.subjectCode)} • ${escapeExamHtml(exam.semesterPeriod)}</p>
+              <p class="text-xs text-slate-500">Docente: ${escapeExamHtml(exam.teacherName)} • Apertura: ${formatExamDate(exam.opensAt)} • Cierre: ${formatExamDate(exam.closesAt)}</p>
+              <p class="text-xs text-slate-500">${exam.durationMinutes} min. • ${exam.attemptsAllowed} intento(s) • ${exam.questionsCount} reactivo(s) • ${exam.attempts.length} entrega(s)</p>
+            </div>
+            ${teacherControls && exam.status === 'draft' ? `
+              <div class="flex gap-2 shrink-0">
+                <button type="button" onclick="editExamDraft('${exam.id}')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer">Editar</button>
+                <button type="button" onclick="publishExam('${exam.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">Publicar</button>
+              </div>
+            ` : ''}
+          </div>
+          <details class="rounded-lg bg-slate-50 p-3">
+            <summary class="cursor-pointer text-xs font-bold text-slate-700">Reactivos y respuestas correctas (${exam.questions.length})</summary>
+            <div class="mt-3 space-y-2">
+              ${exam.questions.map((question, index) => `
+                <div class="rounded-lg bg-white border border-slate-200 p-3 text-xs">
+                  <div class="font-semibold">${index + 1}. ${escapeExamHtml(question.prompt)} <span class="text-slate-400">(${question.points} pts.)</span></div>
+                  <div class="text-emerald-700 mt-1">Correcta: ${escapeExamHtml(question.options[question.correctIndex])}</div>
+                </div>
+              `).join('')}
+            </div>
+          </details>
+          <details class="rounded-lg bg-slate-50 p-3">
+            <summary class="cursor-pointer text-xs font-bold text-slate-700">Evidencia de alumnos (${exam.attempts.length} intento(s))</summary>
+            <div class="mt-3 space-y-2">
+              ${exam.attempts.length ? exam.attempts.map(attempt => `
+                <details class="rounded-lg bg-white border border-slate-200 p-3">
+                  <summary class="cursor-pointer text-xs font-semibold">
+                    ${escapeExamHtml(attempt.studentName)} ${attempt.studentCode ? `(${escapeExamHtml(attempt.studentCode)})` : ''}
+                    • Intento ${attempt.attemptNumber} • ${attempt.score === null ? escapeExamHtml(attempt.status) : `${attempt.score}/10`}
+                    ${attempt.submittedAt ? ` • ${formatExamDate(attempt.submittedAt)}` : ''}
+                  </summary>
+                  <div class="mt-3 space-y-2">
+                    ${attempt.answers.map(answer => `
+                      <div class="rounded bg-slate-50 p-2 text-xs">
+                        <div class="font-semibold">${escapeExamHtml(answer.prompt)}</div>
+                        <div>Respuesta: ${escapeExamHtml(answer.answer)}</div>
+                        <div class="${answer.isCorrect ? 'text-emerald-700' : 'text-red-700'}">Correcta: ${escapeExamHtml(answer.correctAnswer)} • ${answer.pointsAwarded}/${answer.points} pts.</div>
+                      </div>
+                    `).join('')}
+                  </div>
+                </details>
+              `).join('') : '<p class="text-xs text-slate-500">Todavía no hay intentos entregados.</p>'}
+            </div>
+          </details>
+        </article>
+      `).join('');
+    }
+
+    function renderMaestroExamenes() {
+      const targets = getTeacherExamTargets();
+      const editing = state.exams.find(exam => exam.id === state.examEditingId && exam.status === 'draft');
+      const selectedTarget = editing ? `${editing.subjectId}|${editing.semesterPeriod}` : '';
+      return `
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <section class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs h-fit">
+            <div class="flex items-start justify-between gap-3 mb-4">
+              <div>
+                <h3 class="font-bold text-slate-900">${editing ? 'Editar borrador' : 'Crear examen'}</h3>
+                <p class="text-xs text-slate-500 mt-1">Agrega tantos reactivos objetivos como necesites. El examen se guarda en borrador hasta que lo publiques.</p>
+              </div>
+              ${editing ? '<button type="button" onclick="cancelExamEdit()" class="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer">Cancelar edición</button>' : ''}
+            </div>
+            ${targets.length ? `
+              <form id="exam-builder-form" onsubmit="saveExamDraft(event)" class="space-y-3 text-xs">
+                <label class="block">
+                  <span class="block font-semibold text-slate-700 mb-1">Materia y periodo *</span>
+                  <select id="exam-target" required class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl">
+                    ${targets.map(target => `
+                      <option value="${target.subjectId}|${escapeExamHtml(target.period)}" ${selectedTarget === `${target.subjectId}|${target.period}` ? 'selected' : ''}>${escapeExamHtml(target.label)}</option>
+                    `).join('')}
+                  </select>
+                </label>
+                <label class="block">
+                  <span class="block font-semibold text-slate-700 mb-1">Título *</span>
+                  <input id="exam-title" type="text" required maxlength="200" value="${escapeExamHtml(editing?.title || '')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl" />
+                </label>
+                <label class="block">
+                  <span class="block font-semibold text-slate-700 mb-1">Instrucciones</span>
+                  <textarea id="exam-instructions" rows="2" maxlength="5000" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl">${escapeExamHtml(editing?.instructions || '')}</textarea>
+                </label>
+                <div class="grid grid-cols-2 gap-3">
+                  <label>
+                    <span class="block font-semibold text-slate-700 mb-1">Apertura *</span>
+                    <input id="exam-opens-at" type="datetime-local" required value="${toDateTimeLocal(editing?.opensAt)}" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl" />
+                  </label>
+                  <label>
+                    <span class="block font-semibold text-slate-700 mb-1">Cierre *</span>
+                    <input id="exam-closes-at" type="datetime-local" required value="${toDateTimeLocal(editing?.closesAt)}" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl" />
+                  </label>
+                  <label>
+                    <span class="block font-semibold text-slate-700 mb-1">Tiempo máximo (minutos) *</span>
+                    <input id="exam-duration" type="number" min="1" required value="${editing?.durationMinutes || 60}" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl" />
+                  </label>
+                  <label>
+                    <span class="block font-semibold text-slate-700 mb-1">Intentos por alumno *</span>
+                    <input id="exam-attempts-allowed" type="number" min="1" required value="${editing?.attemptsAllowed || 1}" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl" />
+                  </label>
+                </div>
+                <div class="border-t border-slate-200 pt-3">
+                  <div class="flex items-center justify-between gap-3 mb-3">
+                    <h4 class="font-bold text-slate-800">Reactivos</h4>
+                    <button type="button" onclick="addExamQuestion()" class="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold cursor-pointer">
+                      <i class="fa-solid fa-plus mr-1"></i>Agregar reactivo
+                    </button>
+                  </div>
+                  <div id="exam-question-list" class="space-y-3"></div>
+                </div>
+                <button type="submit" class="w-full py-2.5 bg-indigo-700 hover:bg-indigo-800 text-white font-bold rounded-xl cursor-pointer">
+                  Guardar como borrador
+                </button>
+              </form>
+            ` : '<div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">No tienes materias asignadas con horario y periodo. Solicita a Control Escolar que registre tu grupo antes de crear un examen.</div>'}
+          </section>
+          <section class="space-y-4">
+            <h3 class="font-bold text-slate-900">Mis exámenes</h3>
+            ${renderExamEvidenceCards(state.exams, true)}
+          </section>
+        </div>
+      `;
+    }
+
+    function initializeExamQuestionEditor() {
+      const container = document.getElementById('exam-question-list');
+      if (!container) return;
+      state.examQuestionCounter = 0;
+      const editing = state.exams.find(exam => exam.id === state.examEditingId && exam.status === 'draft');
+      if (editing?.questions.length) {
+        editing.questions.forEach(question => addExamQuestion(question));
+      } else {
+        addExamQuestion();
+      }
+    }
+
+    function addExamQuestion(question = {}) {
+      const container = document.getElementById('exam-question-list');
+      if (!container) return;
+      const row = document.createElement('section');
+      row.className = 'exam-question-row rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3';
+      row.innerHTML = `
+        <div class="flex items-center justify-between gap-3">
+          <span class="exam-question-number font-bold text-slate-700">Reactivo ${state.examQuestionCounter + 1}</span>
+          <button type="button" onclick="this.closest('.exam-question-row').remove(); renumberExamQuestions();" class="text-xs text-red-600 hover:text-red-800 font-semibold cursor-pointer">Quitar</button>
+        </div>
+        <label class="block">
+          <span class="block font-semibold text-slate-700 mb-1">Pregunta *</span>
+          <textarea class="exam-question-prompt w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" maxlength="2000" rows="2" required>${escapeExamHtml(question.prompt || '')}</textarea>
+        </label>
+        <div class="grid grid-cols-2 gap-3">
+          <label>
+            <span class="block font-semibold text-slate-700 mb-1">Tipo</span>
+            <select class="exam-question-type w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" onchange="updateExamQuestionOptions(this)">
+              <option value="multiple_choice" ${question.questionType === 'true_false' ? '' : 'selected'}>Opción múltiple</option>
+              <option value="true_false" ${question.questionType === 'true_false' ? 'selected' : ''}>Verdadero / falso</option>
+            </select>
+          </label>
+          <label>
+            <span class="block font-semibold text-slate-700 mb-1">Puntos</span>
+            <input class="exam-question-points w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" type="number" min="0.1" step="0.1" required value="${question.points || 1}" />
+          </label>
+        </div>
+        <div class="exam-question-options space-y-2"></div>
+      `;
+      state.examQuestionCounter += 1;
+      container.appendChild(row);
+      updateExamQuestionOptions(row.querySelector('.exam-question-type'), question);
+    }
+
+    function updateExamQuestionOptions(select, question = {}) {
+      const row = select.closest('.exam-question-row');
+      const container = row.querySelector('.exam-question-options');
+      if (select.value === 'true_false') {
+        container.innerHTML = `
+          <label class="block">
+            <span class="block font-semibold text-slate-700 mb-1">Respuesta correcta</span>
+            <select class="exam-question-correct w-full px-3 py-2 bg-white border border-slate-300 rounded-xl">
+              <option value="0">Verdadero</option>
+              <option value="1">Falso</option>
+            </select>
+          </label>
+        `;
+        container.querySelector('.exam-question-correct').value = String(question.correctIndex ?? 0);
+        return;
+      }
+
+      const options = question.options || [];
+      container.innerHTML = `
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          ${[0, 1, 2, 3].map(index => `
+            <label>
+              <span class="block text-[11px] font-semibold text-slate-600 mb-1">Opción ${index + 1}${index < 2 ? ' *' : ''}</span>
+              <input class="exam-question-option w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" data-option-index="${index}" type="text" ${index < 2 ? 'required' : ''} value="${escapeExamHtml(options[index] || '')}" oninput="refreshExamCorrectOptions(this)" />
+            </label>
+          `).join('')}
+        </div>
+        <label class="block">
+          <span class="block font-semibold text-slate-700 mb-1">Respuesta correcta</span>
+          <select class="exam-question-correct w-full px-3 py-2 bg-white border border-slate-300 rounded-xl"></select>
+        </label>
+      `;
+      refreshExamCorrectOptions(container.querySelector('.exam-question-option'), question.correctIndex);
+    }
+
+    function refreshExamCorrectOptions(input, preferredIndex) {
+      const row = input.closest('.exam-question-row');
+      const correct = row.querySelector('.exam-question-correct');
+      const previous = preferredIndex ?? Number(correct.value);
+      const optionInputs = [...row.querySelectorAll('.exam-question-option')];
+      const available = optionInputs
+        .map((option, index) => ({ index, label: option.value.trim() }))
+        .filter(option => option.label);
+      correct.replaceChildren();
+      available.forEach(item => {
+        const option = document.createElement('option');
+        option.value = String(item.index);
+        option.textContent = item.label;
+        correct.appendChild(option);
+      });
+      if (available.some(item => item.index === Number(previous))) {
+        correct.value = String(previous);
+      }
+    }
+
+    function renumberExamQuestions() {
+      document.querySelectorAll('#exam-question-list .exam-question-row').forEach((row, index) => {
+        row.querySelector('.exam-question-number').textContent = `Reactivo ${index + 1}`;
+      });
+    }
+
+    async function saveExamDraft(event) {
+      event.preventDefault();
+      const target = document.getElementById('exam-target').value;
+      const [subjectId, semesterPeriod] = target.split('|');
+      const questions = [...document.querySelectorAll('#exam-question-list .exam-question-row')].map(row => {
+        const questionType = row.querySelector('.exam-question-type').value;
+        const options = questionType === 'true_false'
+          ? ['Verdadero', 'Falso']
+          : [...row.querySelectorAll('.exam-question-option')].map(option => option.value.trim()).filter(Boolean);
+        const correctSelection = Number(row.querySelector('.exam-question-correct').value);
+        const correctIndex = questionType === 'true_false'
+          ? correctSelection
+          : [...row.querySelectorAll('.exam-question-option')]
+              .slice(0, correctSelection)
+              .filter(option => option.value.trim()).length;
+        return {
+          question_type: questionType,
+          prompt: row.querySelector('.exam-question-prompt').value.trim(),
+          options,
+          correct_index: correctIndex,
+          points: Number(row.querySelector('.exam-question-points').value)
+        };
+      });
+
+      try {
+        const payload = {
+          teacher_id: Number(state.currentUser.dbId),
+          subject_id: Number(subjectId),
+          semester_period: semesterPeriod,
+          title: document.getElementById('exam-title').value.trim(),
+          instructions: document.getElementById('exam-instructions').value.trim(),
+          opens_at: new Date(document.getElementById('exam-opens-at').value).toISOString(),
+          closes_at: new Date(document.getElementById('exam-closes-at').value).toISOString(),
+          duration_minutes: Number(document.getElementById('exam-duration').value),
+          attempts_allowed: Number(document.getElementById('exam-attempts-allowed').value),
+          questions
+        };
+        if (state.examEditingId) {
+          await apiRequest(`exams/${encodeURIComponent(state.examEditingId)}`, {
+            method: 'PUT',
+            body: JSON.stringify(payload)
+          });
+        } else {
+          await apiRequest('exams', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+          });
+        }
+        state.examEditingId = null;
+        await loadExamsForUser();
+        renderActiveTab();
+        showToast('Examen guardado como borrador.');
+      } catch (error) {
+        console.error('Error al guardar el examen:', error);
+        showToast(error.message, 'warning');
+      }
+    }
+
+    function editExamDraft(examId) {
+      state.examEditingId = examId;
+      renderActiveTab();
+    }
+
+    function cancelExamEdit() {
+      state.examEditingId = null;
+      renderActiveTab();
+    }
+
+    async function publishExam(examId) {
+      try {
+        await apiRequest(`exams/${encodeURIComponent(examId)}/publish?teacher_id=${state.currentUser.dbId}`, {
+          method: 'POST'
+        });
+        await loadExamsForUser();
+        renderActiveTab();
+        showToast('Examen publicado. Los alumnos inscritos recibirán una alerta.');
+      } catch (error) {
+        console.error('Error al publicar examen:', error);
+        showToast(error.message, 'warning');
+      }
+    }
+
+    function renderExamEvidence() {
+      return `
+        <div class="space-y-4">
+          <div class="rounded-xl bg-indigo-50 border border-indigo-100 p-4 text-sm text-indigo-900">
+            Este registro incluye borradores, programación, reactivos, intentos, respuestas y calificaciones.
+          </div>
+          ${renderExamEvidenceCards(state.exams)}
+        </div>
+      `;
+    }
+
     // =========================================================================
     // 7. ALUMNO VIEWS & ACTIONS (SUBIDA REAL DE DOCUMENTOS DE TAREA + CONSULTA)
     // =========================================================================
@@ -2653,6 +3145,11 @@
         ? (grades.reduce((sum, grade) => sum + grade, 0) / grades.length).toFixed(1)
         : '—';
       const pendingTasks = state.assignments.filter(t => mySubjects.some(s => s.id === t.subjectId) && !t.submissions.some(sub => sub.studentId === studentId)).length;
+      const examAlerts = state.exams.filter(exam =>
+        exam.status === 'published' &&
+        Date.parse(exam.closesAt) >= Date.now() &&
+        (exam.activeAttempt || exam.attemptsRemaining > 0)
+      );
       const days = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
 
       return `
@@ -2678,6 +3175,18 @@
               </div>
             </div>
           </div>
+
+          ${examAlerts.length ? `
+            <section class="rounded-2xl border border-amber-300 bg-amber-50 p-5 shadow-xs">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 class="font-bold text-amber-950"><i class="fa-solid fa-bell mr-2"></i>Tienes ${examAlerts.length} examen(es) próximo(s) o disponible(s)</h3>
+                  <p class="text-xs text-amber-900 mt-1">${examAlerts.slice(0, 3).map(exam => escapeExamHtml(exam.title)).join(' • ')}</p>
+                </div>
+                <button type="button" onclick="switchTab('alu-examenes')" class="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold cursor-pointer">Revisar exámenes</button>
+              </div>
+            </section>
+          ` : ''}
 
           <div>
             <h3 class="font-bold text-slate-900 mb-3">Mis Asignaturas Inscritas</h3>
@@ -2735,6 +3244,243 @@
           </div>
         </div>
       `;
+    }
+
+    function renderAlumnoExamenes() {
+      if (state.activeExamAttempt) return renderActiveExamAttempt();
+      const now = Date.now();
+      return `
+        <div class="space-y-4">
+          ${state.exams.length ? state.exams.map(exam => {
+            const opensAt = Date.parse(exam.opensAt);
+            const closesAt = Date.parse(exam.closesAt);
+            const isUpcoming = now < opensAt;
+            const isOpen = now >= opensAt && now <= closesAt;
+            const hasActiveAttempt = Boolean(exam.activeAttempt);
+            const canStart = hasActiveAttempt || (isOpen && exam.attemptsRemaining > 0);
+            const badge = hasActiveAttempt
+              ? ['bg-blue-100 text-blue-800', 'Intento en curso']
+              : isUpcoming
+                ? ['bg-amber-100 text-amber-800', 'Próximo']
+                : isOpen && exam.attemptsRemaining > 0
+                  ? ['bg-emerald-100 text-emerald-800', 'Disponible']
+                  : closesAt < now
+                    ? ['bg-slate-100 text-slate-600', 'Cerrado']
+                    : ['bg-slate-100 text-slate-600', 'Intentos agotados'];
+            return `
+              <article class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                  <div>
+                    <span class="inline-flex px-2.5 py-1 rounded-full text-[11px] font-bold ${badge[0]}">${badge[1]}</span>
+                    <h3 class="font-bold text-slate-900 text-lg mt-2">${escapeExamHtml(exam.title)}</h3>
+                    <p class="text-sm text-slate-600">${escapeExamHtml(exam.subjectName)} • ${escapeExamHtml(exam.subjectCode)} • ${escapeExamHtml(exam.teacherName)}</p>
+                    <p class="text-xs text-slate-500 mt-2">Disponible: ${formatExamDate(exam.opensAt)} — ${formatExamDate(exam.closesAt)}</p>
+                    <p class="text-xs text-slate-500">${exam.durationMinutes} minutos • ${exam.questionsCount} reactivos • Intentos: ${exam.attemptsUsed}/${exam.attemptsAllowed}</p>
+                  </div>
+                  ${canStart ? `
+                    <button type="button" onclick="startExamAttempt('${exam.id}')" class="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold shrink-0 cursor-pointer">
+                      ${hasActiveAttempt ? 'Continuar intento' : 'Iniciar examen'}
+                    </button>
+                  ` : ''}
+                </div>
+                ${exam.attempts.length ? `
+                  <div class="mt-4 pt-3 border-t border-slate-100">
+                    <h4 class="text-xs font-bold text-slate-700 mb-2">Mis resultados</h4>
+                    <div class="flex flex-wrap gap-2">
+                      ${exam.attempts.filter(attempt => attempt.status !== 'in_progress').map(attempt => `
+                        <span class="px-3 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs">
+                          Intento ${attempt.attemptNumber}: <strong>${attempt.score === null ? escapeExamHtml(attempt.status) : `${attempt.score}/10`}</strong>
+                          ${attempt.submittedAt ? ` • ${formatExamDate(attempt.submittedAt)}` : ''}
+                        </span>
+                      `).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+              </article>
+            `;
+          }).join('') : `
+            <div class="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
+              <i class="fa-solid fa-file-circle-question text-3xl text-slate-300"></i>
+              <h3 class="font-bold text-slate-800 mt-3">No tienes exámenes asignados</h3>
+              <p class="text-sm text-slate-500 mt-1">Cuando tu docente publique un examen de una materia en la que estás inscrito, aparecerá aquí.</p>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderActiveExamAttempt() {
+      const attempt = state.activeExamAttempt;
+      return `
+        <div class="max-w-4xl mx-auto space-y-4">
+          <div class="sticky top-0 z-10 rounded-2xl bg-slate-900 text-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+            <div>
+              <h2 class="font-bold">${escapeExamHtml(attempt.title)}</h2>
+              <p class="text-xs text-slate-300">Intento ${attempt.attemptNumber} • Las respuestas se guardan automáticamente</p>
+            </div>
+            <div class="text-right">
+              <div class="text-[11px] uppercase font-bold text-amber-300">Tiempo restante</div>
+              <div id="exam-time-left" class="font-mono text-2xl font-extrabold">--:--</div>
+            </div>
+          </div>
+          ${attempt.instructions ? `<p class="rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-950">${escapeExamHtml(attempt.instructions)}</p>` : ''}
+          <form id="exam-attempt-form" onsubmit="submitExamAttempt(event)" class="space-y-4">
+            ${attempt.questions.map((question, index) => `
+              <fieldset class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <legend class="px-2 text-sm font-bold text-slate-900">${index + 1}. ${escapeExamHtml(question.prompt)} <span class="text-xs font-normal text-slate-500">(${question.points} pts.)</span></legend>
+                <div class="space-y-2 mt-2">
+                  ${question.options.map((option, optionIndex) => `
+                    <label class="flex items-center gap-3 rounded-xl border border-slate-200 p-3 hover:bg-slate-50 cursor-pointer">
+                      <input type="radio" name="exam-question-${question.id}" value="${optionIndex}" ${question.answerIndex === optionIndex ? 'checked' : ''} onchange="scheduleExamAnswerSave()" class="accent-blue-700" />
+                      <span class="text-sm text-slate-700">${escapeExamHtml(option)}</span>
+                    </label>
+                  `).join('')}
+                </div>
+              </fieldset>
+            `).join('')}
+            <div class="sticky bottom-2 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+              <span id="exam-save-status" class="text-xs text-slate-500">Respuestas guardadas.</span>
+              <button type="submit" class="px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm cursor-pointer">Finalizar y ver calificación</button>
+            </div>
+          </form>
+        </div>
+      `;
+    }
+
+    async function startExamAttempt(examId) {
+      try {
+        const result = await apiRequest(`exams/${encodeURIComponent(examId)}/attempts`, {
+          method: 'POST',
+          body: JSON.stringify({ student_id: Number(state.currentUser.dbId) })
+        });
+        if (result.finished) {
+          await finishStudentExam(result);
+          return;
+        }
+        state.activeExamAttempt = result;
+        switchTab('alu-examenes');
+      } catch (error) {
+        console.error('Error al iniciar examen:', error);
+        showToast(error.message, 'warning');
+        await loadExamsForUser();
+        renderActiveTab();
+      }
+    }
+
+    function startExamTimer() {
+      clearInterval(state.examTimerInterval);
+      const timerElement = document.getElementById('exam-time-left');
+      if (!timerElement || !state.activeExamAttempt) return;
+      const updateTimer = () => {
+        const seconds = Math.max(0, Math.ceil((Date.parse(state.activeExamAttempt.deadlineAt) - Date.now()) / 1000));
+        const minutes = Math.floor(seconds / 60);
+        const remainingSeconds = seconds % 60;
+        timerElement.textContent = `${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`;
+        if (seconds === 0) {
+          clearInterval(state.examTimerInterval);
+          submitExamAttempt(null, true);
+        }
+      };
+      state.examTimerInterval = setInterval(updateTimer, 1000);
+      updateTimer();
+    }
+
+    function getCurrentExamAnswers() {
+      const form = document.getElementById('exam-attempt-form');
+      if (!state.activeExamAttempt) return [];
+      const values = form ? new FormData(form) : null;
+      return state.activeExamAttempt.questions.map(question => {
+        const answer = values
+          ? values.get(`exam-question-${question.id}`)
+          : question.answerIndex ?? null;
+        const answerIndex = answer === null ? null : Number(answer);
+        question.answerIndex = answerIndex;
+        return {
+          question_id: question.id,
+          answer_index: answerIndex
+        };
+      });
+    }
+
+    async function saveCurrentExamAnswers() {
+      const attempt = state.activeExamAttempt;
+      if (!attempt) return null;
+      const request = apiRequest(`exam-attempts/${encodeURIComponent(attempt.id)}/answers`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          student_id: Number(state.currentUser.dbId),
+          answers: getCurrentExamAnswers()
+        })
+      });
+      state.examSavePromise = request;
+      try {
+        return await request;
+      } finally {
+        if (state.examSavePromise === request) state.examSavePromise = null;
+      }
+    }
+
+    function scheduleExamAnswerSave() {
+      clearTimeout(state.examAutosaveTimer);
+      getCurrentExamAnswers();
+      const status = document.getElementById('exam-save-status');
+      if (status) status.textContent = 'Guardando respuestas…';
+      state.examAutosaveTimer = setTimeout(async () => {
+        try {
+          const result = await saveCurrentExamAnswers();
+          if (result?.finished) {
+            await finishStudentExam(result);
+            return;
+          }
+          const saveStatus = document.getElementById('exam-save-status');
+          if (saveStatus) saveStatus.textContent = 'Respuestas guardadas.';
+        } catch (error) {
+          console.error('No se guardaron las respuestas del examen:', error);
+          showToast(`No se guardaron las respuestas: ${error.message}`, 'warning');
+          const saveStatus = document.getElementById('exam-save-status');
+          if (saveStatus) saveStatus.textContent = 'Error al guardar. Reintenta antes de finalizar.';
+        }
+      }, 500);
+    }
+
+    async function submitExamAttempt(event, timedOut = false) {
+      if (event) event.preventDefault();
+      if (state.examSubmitting || !state.activeExamAttempt) return;
+      state.examSubmitting = true;
+      clearTimeout(state.examAutosaveTimer);
+      clearInterval(state.examTimerInterval);
+      try {
+        if (state.examSavePromise) await state.examSavePromise;
+        const saved = await saveCurrentExamAnswers();
+        if (saved?.finished) {
+          await finishStudentExam(saved);
+          return;
+        }
+        const result = await apiRequest(`exam-attempts/${encodeURIComponent(state.activeExamAttempt.id)}/submit`, {
+          method: 'POST',
+          body: JSON.stringify({ student_id: Number(state.currentUser.dbId) })
+        });
+        await finishStudentExam(result, timedOut);
+      } catch (error) {
+        console.error('Error al finalizar examen:', error);
+        showToast(`No se pudo finalizar el examen: ${error.message}`, 'warning');
+        state.examSubmitting = false;
+        if (state.activeExamAttempt) startExamTimer();
+      }
+    }
+
+    async function finishStudentExam(result, timedOut = false) {
+      clearInterval(state.examTimerInterval);
+      clearTimeout(state.examAutosaveTimer);
+      state.activeExamAttempt = null;
+      state.examSubmitting = false;
+      await loadExamsForUser();
+      if (state.activeTab === 'alu-examenes') renderActiveTab();
+      if (result.score !== null && result.score !== undefined) {
+        showToast(`Examen finalizado. Tu calificación es ${result.score}/10${timedOut || result.status === 'expired' ? ' (tiempo agotado)' : ''}.`);
+      } else {
+        showToast('El examen se finalizó, pero no se pudo calcular una calificación.', 'warning');
+      }
     }
 
     function renderAlumnoTareas() {

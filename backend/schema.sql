@@ -154,3 +154,71 @@ CREATE TABLE IF NOT EXISTS library_books (
 
     FOREIGN KEY (uploaded_by) REFERENCES users(id)
 );
+
+CREATE TABLE IF NOT EXISTS exams (
+    id TEXT PRIMARY KEY,
+    subject_id INTEGER NOT NULL,
+    teacher_id INTEGER NOT NULL,
+    semester_period TEXT NOT NULL,
+    title TEXT NOT NULL,
+    instructions TEXT NOT NULL DEFAULT '',
+    opens_at TEXT NOT NULL,
+    closes_at TEXT NOT NULL,
+    duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+    attempts_allowed INTEGER NOT NULL CHECK (attempts_allowed > 0),
+    status TEXT NOT NULL DEFAULT 'draft'
+        CHECK (status IN ('draft', 'published')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    published_at TEXT,
+    FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+    FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS exam_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    exam_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    question_type TEXT NOT NULL
+        CHECK (question_type IN ('multiple_choice', 'true_false')),
+    prompt TEXT NOT NULL,
+    options_json TEXT NOT NULL,
+    correct_index INTEGER NOT NULL CHECK (correct_index >= 0),
+    points REAL NOT NULL CHECK (points > 0),
+    UNIQUE (exam_id, position),
+    FOREIGN KEY (exam_id) REFERENCES exams(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS exam_attempts (
+    id TEXT PRIMARY KEY,
+    exam_id TEXT NOT NULL,
+    student_id INTEGER NOT NULL,
+    attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+    started_at TEXT NOT NULL,
+    submitted_at TEXT,
+    status TEXT NOT NULL DEFAULT 'in_progress'
+        CHECK (status IN ('in_progress', 'submitted', 'expired')),
+    score REAL,
+    points_earned REAL,
+    total_points REAL,
+    UNIQUE (exam_id, student_id, attempt_number),
+    FOREIGN KEY (exam_id) REFERENCES exams(id) ON DELETE CASCADE,
+    FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS exam_attempt_answers (
+    attempt_id TEXT NOT NULL,
+    question_id INTEGER NOT NULL,
+    answer_index INTEGER NOT NULL CHECK (answer_index >= 0),
+    is_correct INTEGER,
+    points_awarded REAL NOT NULL DEFAULT 0,
+    answered_at TEXT NOT NULL,
+    PRIMARY KEY (attempt_id, question_id),
+    FOREIGN KEY (attempt_id) REFERENCES exam_attempts(id) ON DELETE CASCADE,
+    FOREIGN KEY (question_id) REFERENCES exam_questions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_exams_teacher
+    ON exams (teacher_id, status, opens_at);
+CREATE INDEX IF NOT EXISTS idx_exam_attempts_student
+    ON exam_attempts (student_id, exam_id, attempt_number);

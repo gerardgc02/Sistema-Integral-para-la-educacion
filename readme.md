@@ -120,4 +120,10 @@ Los perfiles comunes contienen contacto y datos opcionales; los perfiles de alum
 El portal registra en SQLite las materias, grupos, horarios, inscripciones, calificaciones, asistencia y expedientes editados. El arranque del backend aplica las migraciones compatibles con bases existentes. Los nuevos registros de demostración de `seed.sql` solo se cargan al inicializar una base nueva.
 
 Los docentes y Soporte pueden publicar libros PDF en la Biblioteca Virtual. Soporte conserva la edición y eliminación; los docentes pueden consultar el acervo y subir nuevos libros. Los metadatos se guardan en SQLite y los archivos en `backend/uploads/library/`; el backend crea la tabla y el directorio al iniciar y acepta PDF de hasta 25 MB. Incluye ese directorio en los respaldos junto con `backend/database.db`.
+
+### Exámenes y evidencias académicas
+
+Los docentes crean exámenes desde **Exámenes**, agregan tantos reactivos de opción múltiple o verdadero/falso como necesiten, y configuran apertura, cierre, duración e intentos. El examen queda como borrador hasta que el docente lo publica. El alumno inscrito lo encuentra en **Mis Exámenes**, recibe avisos mientras está disponible y puede reanudar un intento activo; sus respuestas se guardan automáticamente y el sistema calcula la calificación al entregar o al agotarse el tiempo. Control Escolar, Dirección y Soporte pueden consultar los exámenes y el detalle de los intentos como evidencia.
+
+Para que una asignatura aparezca al docente, asígnale materia y periodo en **Carga de Materias y Grupos**. Para que el alumno reciba el examen, debe tener una inscripción en esa misma materia y periodo. En una base nueva, usa esas pantallas para asignar el horario docente e inscribir al alumno antes de probar el flujo.
  
