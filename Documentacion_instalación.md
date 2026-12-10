@@ -422,7 +422,9 @@ Agregar:
 nginx
 server {
     listen 80;
-    server_name _;
+    server_name agora-cloud.net;
+
+    client_max_body_size 50M;
 
     root /home/development/Sistema-Integral-para-la-educacion/frontend;
     index login.html;

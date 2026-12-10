@@ -120,5 +120,4 @@ Los perfiles comunes contienen contacto y datos opcionales; los perfiles de alum
 El portal registra en SQLite las materias, grupos, horarios, inscripciones, calificaciones, asistencia y expedientes editados. El arranque del backend aplica las migraciones compatibles con bases existentes. Los nuevos registros de demostración de `seed.sql` solo se cargan al inicializar una base nueva.
 
 Los docentes y Soporte pueden publicar libros PDF en la Biblioteca Virtual. Soporte conserva la edición y eliminación; los docentes pueden consultar el acervo y subir nuevos libros. Los metadatos se guardan en SQLite y los archivos en `backend/uploads/library/`; el backend crea la tabla y el directorio al iniciar y acepta PDF de hasta 25 MB. Incluye ese directorio en los respaldos junto con `backend/database.db`.
-
-http://192.168.0.218/api/portal-state/libraryBooks
+ 
