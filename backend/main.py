@@ -167,6 +167,118 @@ def _migrate_exam_question_types(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _migrate_assessment_weight_columns(conn: sqlite3.Connection) -> None:
+    for table in ("exams", "academic_tasks"):
+        columns = {
+            row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if "unit_number" not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN unit_number INTEGER")
+        if "weight_percent" not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN weight_percent REAL")
+        definition = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone()
+        if definition and "unit_numberisnullorunit_numberbetween1and4" in "".join(
+            definition["sql"].split()
+        ).lower():
+            _rebuild_assessment_unit_limit(conn, table)
+
+
+def _rebuild_assessment_unit_limit(conn: sqlite3.Connection, table: str) -> None:
+    definitions = {
+        "exams": (
+            """
+            CREATE TABLE exams_unit_limit_migration (
+                id TEXT PRIMARY KEY,
+                subject_id INTEGER NOT NULL,
+                teacher_id INTEGER NOT NULL,
+                semester_period TEXT NOT NULL,
+                title TEXT NOT NULL,
+                instructions TEXT NOT NULL DEFAULT '',
+                opens_at TEXT NOT NULL,
+                closes_at TEXT NOT NULL,
+                duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+                attempts_allowed INTEGER NOT NULL CHECK (attempts_allowed > 0),
+                status TEXT NOT NULL DEFAULT 'draft'
+                    CHECK (status IN ('draft', 'published')),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                published_at TEXT,
+                unit_number INTEGER CHECK (unit_number IS NULL OR unit_number BETWEEN 1 AND 12),
+                weight_percent REAL CHECK (
+                    weight_percent IS NULL OR (weight_percent > 0 AND weight_percent <= 100)
+                ),
+                FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+                FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """,
+            """
+            id, subject_id, teacher_id, semester_period, title, instructions,
+            opens_at, closes_at, duration_minutes, attempts_allowed, status,
+            created_at, updated_at, published_at, unit_number, weight_percent
+            """,
+            (
+                "CREATE INDEX IF NOT EXISTS idx_exams_teacher "
+                "ON exams (teacher_id, status, opens_at)"
+            ),
+        ),
+        "academic_tasks": (
+            """
+            CREATE TABLE academic_tasks_unit_limit_migration (
+                id TEXT PRIMARY KEY,
+                subject_id INTEGER NOT NULL,
+                teacher_id INTEGER NOT NULL,
+                semester_period TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                task_type TEXT NOT NULL CHECK (task_type IN ('pdf', 'quiz')),
+                due_at TEXT NOT NULL,
+                max_points REAL NOT NULL CHECK (max_points > 0),
+                unit_number INTEGER CHECK (unit_number IS NULL OR unit_number BETWEEN 1 AND 12),
+                weight_percent REAL CHECK (
+                    weight_percent IS NULL OR (weight_percent > 0 AND weight_percent <= 100)
+                ),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+                FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """,
+            """
+            id, subject_id, teacher_id, semester_period, title, description,
+            task_type, due_at, max_points, unit_number, weight_percent, created_at
+            """,
+            (
+                "CREATE INDEX IF NOT EXISTS idx_academic_tasks_teacher "
+                "ON academic_tasks (teacher_id, due_at)"
+            ),
+        ),
+    }
+    if table not in definitions:
+        raise ValueError(f"Unsupported assessment table migration: {table}")
+
+    create_sql, columns, index_sql = definitions[table]
+    migration_table = f"{table}_unit_limit_migration"
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        conn.execute(create_sql)
+        conn.execute(
+            f"INSERT INTO {migration_table} ({columns}) SELECT {columns} FROM {table}"
+        )
+        conn.execute(f"DROP TABLE {table}")
+        conn.execute(f"ALTER TABLE {migration_table} RENAME TO {table}")
+        conn.execute(index_sql)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 @app.on_event("startup")
 def migrate_roles():
     with get_db() as conn:
@@ -217,6 +329,10 @@ def migrate_roles():
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 published_at TEXT,
+                unit_number INTEGER CHECK (unit_number IS NULL OR unit_number BETWEEN 1 AND 12),
+                weight_percent REAL CHECK (
+                    weight_percent IS NULL OR (weight_percent > 0 AND weight_percent <= 100)
+                ),
                 FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
                 FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
             );
@@ -288,6 +404,10 @@ def migrate_roles():
                 task_type TEXT NOT NULL CHECK (task_type IN ('pdf', 'quiz')),
                 due_at TEXT NOT NULL,
                 max_points REAL NOT NULL CHECK (max_points > 0),
+                unit_number INTEGER CHECK (unit_number IS NULL OR unit_number BETWEEN 1 AND 12),
+                weight_percent REAL CHECK (
+                    weight_percent IS NULL OR (weight_percent > 0 AND weight_percent <= 100)
+                ),
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
                 FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
@@ -335,6 +455,13 @@ def migrate_roles():
                 FOREIGN KEY (submission_id) REFERENCES academic_task_submissions(id) ON DELETE CASCADE,
                 FOREIGN KEY (question_id) REFERENCES academic_task_questions(id) ON DELETE CASCADE
             );
+            CREATE TABLE IF NOT EXISTS subject_unit_configurations (
+                subject_id INTEGER NOT NULL,
+                semester_period TEXT NOT NULL,
+                unit_count INTEGER NOT NULL DEFAULT 4 CHECK (unit_count BETWEEN 1 AND 12),
+                PRIMARY KEY (subject_id, semester_period),
+                FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE
+            );
             CREATE INDEX IF NOT EXISTS idx_academic_tasks_teacher
                 ON academic_tasks (teacher_id, due_at);
             CREATE INDEX IF NOT EXISTS idx_academic_task_submissions_student
@@ -343,6 +470,7 @@ def migrate_roles():
                 ON academic_task_answers (submission_id, question_id);
             """
         )
+        _migrate_assessment_weight_columns(conn)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS audit_logs (
@@ -731,6 +859,27 @@ class TaskGradePayload(BaseModel):
     teacher_id: int
     points: float = Field(..., ge=0)
     feedback: str = Field("", max_length=5000)
+
+
+class AssessmentWeightItem(BaseModel):
+    assessment_type: Literal["task", "exam"]
+    assessment_id: str = Field(..., min_length=1, max_length=100)
+    unit_number: Optional[int] = Field(None, ge=1, le=12)
+    weight_percent: Optional[float] = Field(None, gt=0, le=100)
+
+
+class AssessmentWeightsPayload(BaseModel):
+    teacher_id: int
+    subject_id: int
+    semester_period: str = Field(..., min_length=1, max_length=50)
+    assessments: list[AssessmentWeightItem]
+
+
+class SubjectUnitCountPayload(BaseModel):
+    user_id: int
+    subject_id: int
+    semester_period: str = Field(..., min_length=1, max_length=50)
+    unit_count: int = Field(..., ge=1, le=12)
 
 
 PORTAL_STATE_RESOURCES = {
@@ -1405,6 +1554,8 @@ def _exam_response(
         "closesAt": exam["closes_at"],
         "durationMinutes": exam["duration_minutes"],
         "attemptsAllowed": exam["attempts_allowed"],
+        "unitNumber": exam["unit_number"],
+        "weightPercent": exam["weight_percent"],
         "status": exam["status"],
         "createdAt": exam["created_at"],
         "publishedAt": exam["published_at"],
@@ -2232,6 +2383,8 @@ def _academic_task_response(
         "taskType": task["task_type"],
         "dueAt": task["due_at"],
         "maxPoints": task["max_points"],
+        "unitNumber": task["unit_number"],
+        "weightPercent": task["weight_percent"],
         "createdAt": task["created_at"],
         "questions": _academic_task_questions(conn, task["id"], include_answer_key),
     }
@@ -3102,6 +3255,126 @@ def get_subjects():
     return [dict(row) for row in rows]
 
 
+@app.get("/api/subject-units")
+def get_subject_unit_configurations(user_id: int):
+    with get_db() as conn:
+        user = conn.execute(
+            "SELECT id, role_id FROM users WHERE id = ? AND is_active = 1",
+            (user_id,),
+        ).fetchone()
+        if not user:
+            raise HTTPException(status_code=403, detail="La cuenta no está activa.")
+        role_id = user["role_id"]
+        query = """
+            SELECT DISTINCT schedule.subject_id AS subjectId,
+                   schedule.semester_period AS semesterPeriod,
+                   COALESCE(configuration.unit_count, 4) AS unitCount,
+                   subject.code AS subjectCode, subject.name AS subjectName
+            FROM schedules schedule
+            JOIN subjects subject ON subject.id = schedule.subject_id
+            LEFT JOIN subject_unit_configurations configuration
+                ON configuration.subject_id = schedule.subject_id
+                AND configuration.semester_period = schedule.semester_period
+        """
+        if role_id == 2:
+            rows = conn.execute(
+                query + " WHERE schedule.user_id = ? ORDER BY subject.name, schedule.semester_period",
+                (user_id,),
+            ).fetchall()
+        elif role_id == 1:
+            rows = conn.execute(
+                query
+                + """
+                JOIN student_grades enrollment
+                    ON enrollment.subject_id = schedule.subject_id
+                    AND enrollment.semester_period = schedule.semester_period
+                    AND enrollment.user_id = ?
+                ORDER BY subject.name, schedule.semester_period
+                """,
+                (user_id,),
+            ).fetchall()
+        elif role_id in (3, 4, 5):
+            rows = conn.execute(
+                query + " ORDER BY subject.name, schedule.semester_period"
+            ).fetchall()
+        else:
+            raise HTTPException(status_code=403, detail="Este perfil no puede consultar unidades.")
+    return [dict(row) for row in rows]
+
+
+@app.put("/api/subject-units")
+def update_subject_unit_configuration(payload: SubjectUnitCountPayload):
+    semester_period = payload.semester_period.strip()
+    if not semester_period:
+        raise HTTPException(status_code=400, detail="Indica un periodo escolar válido.")
+
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        user = conn.execute(
+            "SELECT id, role_id FROM users WHERE id = ? AND is_active = 1",
+            (payload.user_id,),
+        ).fetchone()
+        if not user or user["role_id"] not in (3, 4, 5):
+            raise HTTPException(
+                status_code=403,
+                detail="Solo Control Escolar o un administrador puede configurar las unidades.",
+            )
+        assigned_period = conn.execute(
+            """
+            SELECT 1 FROM schedules
+            WHERE subject_id = ? AND semester_period = ?
+            LIMIT 1
+            """,
+            (payload.subject_id, semester_period),
+        ).fetchone()
+        if not assigned_period:
+            raise HTTPException(
+                status_code=404,
+                detail="No existe una asignación de horario para esa materia y periodo.",
+            )
+        out_of_range = conn.execute(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM academic_tasks
+                 WHERE subject_id = ? AND semester_period = ? AND unit_number > ?) +
+                (SELECT COUNT(*) FROM exams
+                 WHERE subject_id = ? AND semester_period = ? AND unit_number > ?)
+            """,
+            (
+                payload.subject_id,
+                semester_period,
+                payload.unit_count,
+                payload.subject_id,
+                semester_period,
+                payload.unit_count,
+            ),
+        ).fetchone()[0]
+        if out_of_range:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"No se puede reducir a {payload.unit_count} unidades: "
+                    "hay tareas o exámenes asignados a unidades superiores. Reasígnalos primero."
+                ),
+            )
+        conn.execute(
+            """
+            INSERT INTO subject_unit_configurations (subject_id, semester_period, unit_count)
+            VALUES (?, ?, ?)
+            ON CONFLICT(subject_id, semester_period)
+            DO UPDATE SET unit_count = excluded.unit_count
+            """,
+            (payload.subject_id, semester_period, payload.unit_count),
+        )
+        conn.commit()
+    return {
+        "message": "Número de unidades actualizado.",
+        "subjectId": payload.subject_id,
+        "semesterPeriod": semester_period,
+        "unitCount": payload.unit_count,
+    }
+
+
 ## @brief Registra una nueva materia en el catálogo (`POST /api/subjects`).
 ## @details Normaliza `code` eliminando espacios y convirtiéndolo a mayúsculas.
 ## @param payload Datos de la materia (`SubjectCreate`).
@@ -3376,6 +3649,113 @@ def save_attendance(payload: AttendanceCreate):
 
 ## @defgroup grades_endpoints Calificaciones y Kardex
 ## @{
+
+@app.put("/api/grades/assessment-weights")
+def update_assessment_weights(payload: AssessmentWeightsPayload):
+    semester_period = payload.semester_period.strip()
+    if not semester_period:
+        raise HTTPException(status_code=400, detail="Indica un periodo escolar válido.")
+
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _validate_task_teacher(
+            conn,
+            payload.teacher_id,
+            payload.subject_id,
+            semester_period,
+        )
+        unit_configuration = conn.execute(
+            """
+            SELECT unit_count FROM subject_unit_configurations
+            WHERE subject_id = ? AND semester_period = ?
+            """,
+            (payload.subject_id, semester_period),
+        ).fetchone()
+        unit_count = unit_configuration["unit_count"] if unit_configuration else 4
+        task_ids = {
+            ("task", row["id"])
+            for row in conn.execute(
+                """
+                SELECT id FROM academic_tasks
+                WHERE teacher_id = ? AND subject_id = ? AND semester_period = ?
+                """,
+                (payload.teacher_id, payload.subject_id, semester_period),
+            ).fetchall()
+        }
+        exam_ids = {
+            ("exam", row["id"])
+            for row in conn.execute(
+                """
+                SELECT id FROM exams
+                WHERE teacher_id = ? AND subject_id = ? AND semester_period = ?
+                    AND status = 'published'
+                """,
+                (payload.teacher_id, payload.subject_id, semester_period),
+            ).fetchall()
+        }
+        expected = task_ids | exam_ids
+        received = [
+            (assessment.assessment_type, assessment.assessment_id)
+            for assessment in payload.assessments
+        ]
+        if len(received) != len(set(received)) or set(received) != expected:
+            raise HTTPException(
+                status_code=400,
+                detail="La lista de tareas y exámenes no coincide con las evaluaciones vigentes de la materia.",
+            )
+
+        unit_weights: dict[int, float] = {}
+        for assessment in payload.assessments:
+            if (assessment.unit_number is None) != (assessment.weight_percent is None):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cada evaluación debe tener unidad y ponderación, o quedar sin asignar.",
+                )
+            if assessment.weight_percent is None:
+                continue
+            if not math.isfinite(assessment.weight_percent):
+                raise HTTPException(status_code=400, detail="La ponderación debe ser un número válido.")
+            unit_number = assessment.unit_number
+            if unit_number is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cada ponderación debe estar asociada a una unidad.",
+                )
+            if unit_number > unit_count:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"La materia solo tiene configuradas {unit_count} unidades.",
+                )
+            unit_weights[unit_number] = unit_weights.get(unit_number, 0) + assessment.weight_percent
+
+        for unit_number, total_weight in unit_weights.items():
+            if not math.isclose(total_weight, 100, rel_tol=0, abs_tol=1e-6):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Las ponderaciones de la unidad {unit_number} deben sumar exactamente 100%.",
+                )
+
+        for assessment in payload.assessments:
+            table = "academic_tasks" if assessment.assessment_type == "task" else "exams"
+            conn.execute(
+                f"""
+                UPDATE {table}
+                SET unit_number = ?, weight_percent = ?
+                WHERE id = ?
+                """,
+                (
+                    assessment.unit_number,
+                    assessment.weight_percent,
+                    assessment.assessment_id,
+                ),
+            )
+        conn.commit()
+
+    return {
+        "message": "Ponderaciones guardadas correctamente.",
+        "configuredUnits": sorted(unit_weights),
+    }
+
 
 ## @brief Obtiene calificaciones, opcionalmente filtradas por alumno (`GET /api/grades`).
 ## @param student_id ID opcional del alumno (`users.id`) para filtrar su historial.

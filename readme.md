@@ -130,4 +130,8 @@ Para que una asignatura aparezca al docente, asígnale materia y periodo en **Ca
 ### Tareas y entregas
 
 El docente publica cada tarea como entrega de PDF o como cuestionario y define su fecha y hora límite. Los alumnos inscritos pueden enviar un PDF de hasta 500 MiB o contestar reactivos de opción múltiple, verdadero/falso y respuesta abierta. Las preguntas cerradas se califican automáticamente; las respuestas abiertas y los PDF quedan pendientes para revisión y calificación docente. Las entregas posteriores al vencimiento se aceptan y quedan marcadas como tardías. Las entregas, respuestas y calificaciones se guardan en SQLite; los PDF se almacenan en `backend/uploads/tasks/`.
+
+### Calificaciones por unidad
+
+Control Escolar configura entre 1 y 12 unidades por materia y periodo desde **Carga de Materias y Grupos**; las configuraciones existentes usan cuatro unidades hasta que se cambien. En **Calificaciones por Unidad**, el docente asigna las tareas y los exámenes publicados a una unidad y distribuye el 100% de cada unidad entre sus actividades. Las actividades nuevas quedan sin asignar hasta que el docente las pondere. No se permite reducir el número de unidades mientras haya evaluaciones asignadas por encima del nuevo límite. El promedio de unidad se calcula sobre las actividades ya calificadas, normalizando el peso disponible; las pendientes o no entregadas se excluyen temporalmente. Para los exámenes con varios intentos cuenta la mejor calificación. El promedio acumulado es el promedio simple de las unidades con calificación. Los alumnos consultan en su boleta los promedios por unidad, el acumulado y el detalle de tareas y exámenes.
  

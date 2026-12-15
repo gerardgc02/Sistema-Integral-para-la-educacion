@@ -299,6 +299,8 @@
       charts: {},
       selectedControlSub: null,
       selectedTeacherSub: null,
+      selectedTeacherGradeTarget: null,
+      assessmentWeightDrafts: {},
       tempAttendance: {},
       draftTaskMaterials: [],
       librarySearch: '',
@@ -311,6 +313,8 @@
       students: [],
 
       subjects: [],
+
+      subjectUnitConfigs: [],
 
       enrollments: [],
 
@@ -628,6 +632,16 @@
       state.tasks = await apiRequest(`tasks?user_id=${encodeURIComponent(user.dbId)}`);
     }
 
+    async function loadSubjectUnitConfigurations(user = state.currentUser) {
+      if (!user?.dbId) {
+        state.subjectUnitConfigs = [];
+        return;
+      }
+      state.subjectUnitConfigs = await apiRequest(
+        `subject-units?user_id=${encodeURIComponent(user.dbId)}`
+      );
+    }
+
     function getStudentExamAlertCount() {
       const now = Date.now();
       return state.exams.filter(exam =>
@@ -809,6 +823,7 @@
       if (!user) throw new Error('La cuenta autenticada ya no está disponible en el padrón.');
       await loadExamsForUser(user);
       await loadTasksForUser(user);
+      await loadSubjectUnitConfigurations(user);
       loginAsUser(user);
     }
 
@@ -909,7 +924,7 @@
         { id: 'doc-asistencia', label: 'Pase de Lista Digital', icon: 'fa-solid fa-clipboard-user' },
         { id: 'doc-tareas', label: 'Tareas y Cuestionarios', icon: 'fa-solid fa-list-check' },
         { id: 'doc-examenes', label: 'Exámenes', icon: 'fa-solid fa-file-circle-question' },
-        { id: 'doc-calificar', label: 'Captura de Calificaciones', icon: 'fa-solid fa-pen-to-square' },
+        { id: 'doc-calificar', label: 'Calificaciones por Unidad', icon: 'fa-solid fa-pen-to-square' },
         { id: 'biblioteca', label: 'Biblioteca Virtual (Consulta)', icon: 'fa-solid fa-book-open-reader' },
         { id: 'sup-biblioteca', label: 'Subir libro a Biblioteca', icon: 'fa-solid fa-file-arrow-up' }
       ],
@@ -1058,9 +1073,10 @@
           initializeExamQuestionEditor();
           break;
         case 'doc-calificar':
-          titleEl.innerText = 'Captura de Calificaciones Parciales';
-          subEl.innerText = 'Registro de evaluaciones de grupos asignados';
+          titleEl.innerText = 'Calificaciones por Unidad';
+          subEl.innerText = 'Pondera tareas y exámenes y consulta promedios por alumno';
           main.innerHTML = renderMaestroCalificar();
+          updateAssessmentWeightSummary();
           break;
 
         // ALUMNO
@@ -1255,8 +1271,65 @@
       `;
     }
 
+    function getSubjectUnitTargets() {
+      return state.subjects.flatMap(subject =>
+        [...new Set(subject.horario.map(slot => slot.periodo).filter(Boolean))]
+          .map(period => ({
+            subjectId: subject.id,
+            period,
+            label: `${subject.clave} • ${subject.name} (${subject.grupo} • ${period})`
+          }))
+      );
+    }
+
+    function getSubjectUnitCount(subjectId, semesterPeriod) {
+      const configuration = state.subjectUnitConfigs.find(item =>
+        String(item.subjectId) === String(subjectId) &&
+        String(item.semesterPeriod) === String(semesterPeriod)
+      );
+      return Number(configuration?.unitCount) || 4;
+    }
+
+    function updateSubjectUnitCountInput() {
+      const select = document.getElementById('unit-config-target');
+      const input = document.getElementById('unit-config-count');
+      if (!select || !input || !select.value) return;
+      const [subjectId, semesterPeriod] = select.value.split('|');
+      input.value = String(getSubjectUnitCount(subjectId, semesterPeriod));
+    }
+
+    async function saveSubjectUnitConfiguration(event) {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const [subjectId, semesterPeriod] = form.elements.target.value.split('|');
+      const unitCount = Number(form.elements.unit_count.value);
+      if (!Number.isInteger(unitCount) || unitCount < 1 || unitCount > 12) {
+        showToast('El número de unidades debe ser un entero entre 1 y 12.', 'warning');
+        return;
+      }
+      try {
+        await apiRequest('subject-units', {
+          method: 'PUT',
+          body: JSON.stringify({
+            user_id: Number(state.currentUser.dbId),
+            subject_id: Number(subjectId),
+            semester_period: semesterPeriod,
+            unit_count: unitCount
+          })
+        });
+        await loadSubjectUnitConfigurations();
+        renderActiveTab();
+        showToast('Número de unidades actualizado para la materia y periodo.');
+      } catch (error) {
+        console.error('Error al configurar unidades:', error);
+        showToast(error.message, 'warning');
+      }
+    }
+
     function renderControlCargaMaterias() {
       const teachers = state.users.filter(u => u.role === 'maestro');
+      const unitTargets = getSubjectUnitTargets();
+      const firstUnitTarget = unitTargets[0];
       return `
         <div class="space-y-6">
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1366,6 +1439,32 @@
               </form>
             </div>
           </div>
+
+          <section class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+            <h3 class="font-bold text-slate-900">Unidades por materia y periodo</h3>
+            <p class="mt-1 mb-4 text-xs text-slate-500">Configura de 1 a 12 unidades. No se puede reducir el límite mientras haya tareas o exámenes asignados a unidades superiores.</p>
+            ${unitTargets.length ? `
+              <form onsubmit="saveSubjectUnitConfiguration(event)" class="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_10rem_auto] gap-3 items-end">
+                <label class="text-xs">
+                  <span class="mb-1 block font-semibold text-slate-700">Materia y periodo escolar</span>
+                  <select name="target" id="unit-config-target" onchange="updateSubjectUnitCountInput()" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2">
+                    ${unitTargets.map(target => `
+                      <option value="${escapeExamHtml(`${target.subjectId}|${target.period}`)}">${escapeExamHtml(target.label)}</option>
+                    `).join('')}
+                  </select>
+                </label>
+                <label class="text-xs">
+                  <span class="mb-1 block font-semibold text-slate-700">Número de unidades</span>
+                  <input id="unit-config-count" name="unit_count" type="number" min="1" max="12" step="1" required
+                    value="${getSubjectUnitCount(firstUnitTarget.subjectId, firstUnitTarget.period)}"
+                    class="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2" />
+                </label>
+                <button type="submit" class="rounded-xl bg-indigo-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-indigo-800">
+                  Guardar unidades
+                </button>
+              </form>
+            ` : '<p class="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-500">Primero asigna un horario y periodo a la materia para poder configurar sus unidades.</p>'}
+          </section>
 
           <!-- Current Subjects Table with Reassign Teacher -->
           <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
@@ -3113,55 +3212,453 @@
       }
     }
 
-    function renderMaestroCalificar() {
-      const mySubjects = state.subjects.filter(s => s.teacherId === state.currentUser.id);
-      const selectedSubId = state.selectedTeacherSub && mySubjects.some(s => s.id === state.selectedTeacherSub)
+    function assessmentTargetKey(target) {
+      return `${state.currentUser.dbId}|${target.subjectId}|${target.period}`;
+    }
+
+    function getAssessmentsForTarget(target, teacherOnly = false) {
+      if (!target) return [];
+      const matchesTarget = assessment =>
+        String(assessment.subjectId) === String(target.subjectId) &&
+        String(assessment.semesterPeriod) === String(target.period) &&
+        (!teacherOnly || String(assessment.teacherId) === String(state.currentUser.dbId));
+      const tasks = state.tasks.filter(matchesTarget).map(task => ({
+        assessmentType: 'task',
+        assessmentId: task.id,
+        title: task.title,
+        subjectId: task.subjectId,
+        semesterPeriod: task.semesterPeriod,
+        teacherId: task.teacherId,
+        unitNumber: task.unitNumber ?? null,
+        weightPercent: task.weightPercent ?? null,
+        maxPoints: task.maxPoints,
+        task
+      }));
+      const exams = state.exams
+        .filter(exam => exam.status === 'published' && matchesTarget(exam))
+        .map(exam => ({
+          assessmentType: 'exam',
+          assessmentId: exam.id,
+          title: exam.title,
+          subjectId: exam.subjectId,
+          semesterPeriod: exam.semesterPeriod,
+          teacherId: exam.teacherId,
+          unitNumber: exam.unitNumber ?? null,
+          weightPercent: exam.weightPercent ?? null,
+          maxPoints: 10,
+          exam
+        }));
+      return [...tasks, ...exams];
+    }
+
+    function getAssessmentScore(assessment, studentId) {
+      if (assessment.assessmentType === 'task') {
+        const submission = assessment.task.submissions.find(
+          item => String(item.studentId) === String(studentId)
+        );
+        if (submission?.status === 'graded' && submission.score !== null && Number.isFinite(Number(submission.score))) {
+          return {
+            grade: Number(submission.score) / Number(assessment.task.maxPoints) * 10,
+            status: 'Calificada'
+          };
+        }
+        return {
+          grade: null,
+          status: submission?.status === 'pending_review' ? 'Pendiente de revisión' : 'Sin entrega'
+        };
+      }
+
+      const attempts = assessment.exam.attempts.filter(
+        attempt => String(attempt.studentId) === String(studentId)
+      );
+      const scoredAttempts = attempts.filter(
+        attempt => attempt.status !== 'in_progress' &&
+          attempt.score !== null &&
+          Number.isFinite(Number(attempt.score))
+      );
+      if (scoredAttempts.length) {
+        const bestAttempt = scoredAttempts.reduce(
+          (best, attempt) => Number(attempt.score) > Number(best.score) ? attempt : best
+        );
+        return { grade: Number(bestAttempt.score), status: 'Calificado' };
+      }
+      if (attempts.some(attempt => attempt.pendingManualReview > 0)) {
+        return { grade: null, status: 'Pendiente de revisión' };
+      }
+      if (attempts.some(attempt => attempt.status === 'in_progress')) {
+        return { grade: null, status: 'En curso' };
+      }
+      return { grade: null, status: 'Sin intento' };
+    }
+
+    function getUnitAssessmentGrade(assessments, studentId, unitNumber) {
+      const unitAssessments = assessments.filter(
+        assessment => Number(assessment.unitNumber) === unitNumber &&
+          Number(assessment.weightPercent) > 0
+      );
+      let weightedScore = 0;
+      let gradedWeight = 0;
+      unitAssessments.forEach(assessment => {
+        const result = getAssessmentScore(assessment, studentId);
+        if (result.grade === null) return;
+        weightedScore += result.grade * Number(assessment.weightPercent);
+        gradedWeight += Number(assessment.weightPercent);
+      });
+      return {
+        grade: gradedWeight ? Number((weightedScore / gradedWeight).toFixed(1)) : null,
+        rawGrade: gradedWeight ? weightedScore / gradedWeight : null,
+        gradedWeight: Number(gradedWeight.toFixed(1)),
+        assessmentCount: unitAssessments.length
+      };
+    }
+
+    function getCumulativeAssessmentGrade(assessments, studentId, unitCount = 4) {
+      const unitGrades = Array.from({ length: unitCount }, (_, index) => index + 1)
+        .map(unit => getUnitAssessmentGrade(assessments, studentId, unit).rawGrade)
+        .filter(grade => grade !== null);
+      return unitGrades.length
+        ? {
+            grade: Number((unitGrades.reduce((sum, grade) => sum + grade, 0) / unitGrades.length).toFixed(1)),
+            completedUnits: unitGrades.length
+          }
+        : { grade: null, completedUnits: 0 };
+    }
+
+    function renderAssessmentScoreDetails(assessments, studentId) {
+      if (!assessments.length) {
+        return '<p class="text-xs italic text-slate-500">No hay tareas ni exámenes publicados para esta materia y periodo.</p>';
+      }
+      return `
+        <div class="space-y-2">
+          ${assessments.map(assessment => {
+            const result = getAssessmentScore(assessment, studentId);
+            const unitLabel = assessment.unitNumber ? `Unidad ${assessment.unitNumber}` : 'Sin unidad';
+            const weightLabel = assessment.weightPercent ? ` • ${assessment.weightPercent}%` : '';
+            const scoreLabel = result.grade === null
+              ? result.status
+              : `${result.grade.toFixed(1)}/10`;
+            return `
+              <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2">
+                <span class="text-slate-700">${escapeExamHtml(assessment.title)} <span class="text-slate-400">• ${unitLabel}${weightLabel}</span></span>
+                <span class="font-semibold ${result.grade === null ? 'text-slate-500' : 'text-slate-800'}">${scoreLabel}</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function cacheAssessmentWeightDraft() {
+      const form = document.getElementById('assessment-weight-form');
+      if (!form) return;
+      const draft = {};
+      form.querySelectorAll('[data-assessment-row]').forEach(row => {
+        const key = `${row.dataset.assessmentType}:${row.dataset.assessmentId}`;
+        const unitValue = row.querySelector('[data-assessment-unit]').value;
+        const weightValue = row.querySelector('[data-assessment-weight]').value;
+        draft[key] = {
+          unitNumber: unitValue ? Number(unitValue) : null,
+          weightPercent: unitValue && weightValue ? Number(weightValue) : null
+        };
+      });
+      state.assessmentWeightDrafts[form.dataset.targetKey] = draft;
+    }
+
+    function updateAssessmentWeightRow(unitSelect) {
+      const row = unitSelect.closest('[data-assessment-row]');
+      const weightInput = row.querySelector('[data-assessment-weight]');
+      weightInput.disabled = !unitSelect.value;
+      if (!unitSelect.value) weightInput.value = '';
+      updateAssessmentWeightSummary();
+    }
+
+    function updateAssessmentWeightSummary() {
+      const form = document.getElementById('assessment-weight-form');
+      if (!form) return;
+      const rows = [...form.querySelectorAll('[data-assessment-row]')];
+      const unitCount = Number(form.dataset.unitCount) || 4;
+      Array.from({ length: unitCount }, (_, index) => index + 1).forEach(unit => {
+        const assigned = rows.filter(row => Number(row.querySelector('[data-assessment-unit]').value) === unit);
+        const total = assigned.reduce(
+          (sum, row) => sum + (Number(row.querySelector('[data-assessment-weight]').value) || 0),
+          0
+        );
+        const complete = assigned.length > 0 &&
+          assigned.every(row => Number(row.querySelector('[data-assessment-weight]').value) > 0) &&
+          Math.abs(total - 100) < 0.000001;
+        const summary = form.querySelector(`[data-unit-weight-summary="${unit}"]`);
+        summary.textContent = assigned.length
+          ? `Unidad ${unit}: ${total.toFixed(1)}% ${complete ? '✓' : '— debe sumar 100%'}`
+          : `Unidad ${unit}: sin actividades`;
+        summary.className = `rounded-lg px-3 py-2 text-xs font-semibold ${
+          complete ? 'bg-emerald-50 text-emerald-700' : assigned.length ? 'bg-amber-50 text-amber-800' : 'bg-slate-50 text-slate-500'
+        }`;
+      });
+    }
+
+    async function saveAssessmentWeights(event) {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const assessments = [...form.querySelectorAll('[data-assessment-row]')].map(row => {
+        const unitValue = row.querySelector('[data-assessment-unit]').value;
+        const weightValue = row.querySelector('[data-assessment-weight]').value;
+        return {
+          assessment_type: row.dataset.assessmentType,
+          assessment_id: row.dataset.assessmentId,
+          unit_number: unitValue ? Number(unitValue) : null,
+          weight_percent: unitValue && weightValue ? Number(weightValue) : null
+        };
+      });
+      if (assessments.some(item =>
+        (item.unit_number === null) !== (item.weight_percent === null) ||
+        (item.weight_percent !== null && (!Number.isFinite(item.weight_percent) || item.weight_percent <= 0))
+      )) {
+        showToast('Asigna una ponderación válida a cada evaluación que tenga unidad.', 'warning');
+        return;
+      }
+      const unitCount = Number(form.dataset.unitCount) || 4;
+      for (const unit of Array.from({ length: unitCount }, (_, index) => index + 1)) {
+        const unitRows = assessments.filter(item => item.unit_number === unit);
+        const total = unitRows.reduce((sum, item) => sum + item.weight_percent, 0);
+        if (unitRows.length && Math.abs(total - 100) >= 0.000001) {
+          showToast(`Las ponderaciones de la unidad ${unit} deben sumar exactamente 100%.`, 'warning');
+          return;
+        }
+      }
+      try {
+        await apiRequest('grades/assessment-weights', {
+          method: 'PUT',
+          body: JSON.stringify({
+            teacher_id: Number(form.elements.teacher_id.value),
+            subject_id: Number(form.elements.subject_id.value),
+            semester_period: form.elements.semester_period.value,
+            assessments
+          })
+        });
+        delete state.assessmentWeightDrafts[form.dataset.targetKey];
+        await Promise.all([loadTasksForUser(), loadExamsForUser()]);
+        renderActiveTab();
+        showToast('Ponderaciones guardadas. Se actualizaron los promedios por unidad.');
+      } catch (error) {
+        console.error('Error al guardar ponderaciones:', error);
+        showToast(error.message, 'warning');
+      }
+    }
+
+    function renderTeacherAssessmentAllocations(target, assessments) {
+      const targetKey = assessmentTargetKey(target);
+      const draft = state.assessmentWeightDrafts[targetKey] || {};
+      const unitCount = getSubjectUnitCount(target.subjectId, target.period);
+      return `
+        <form id="assessment-weight-form" data-target-key="${escapeExamHtml(targetKey)}" data-unit-count="${unitCount}" onsubmit="saveAssessmentWeights(event)" class="space-y-4">
+          <input type="hidden" name="teacher_id" value="${state.currentUser.dbId}" />
+          <input type="hidden" name="subject_id" value="${target.subjectId}" />
+          <input type="hidden" name="semester_period" value="${escapeExamHtml(target.period)}" />
+          <div>
+            <h4 class="font-bold text-slate-900">Ponderación de tareas y exámenes</h4>
+            <p class="text-xs text-slate-500 mt-1">Asigna cada actividad a una unidad. Las actividades sin calificar no cuentan todavía; el promedio se calcula con el peso ya calificado.</p>
+          </div>
+          ${assessments.length ? `
+            <div class="space-y-2">
+              ${assessments.map(assessment => {
+                const key = `${assessment.assessmentType}:${assessment.assessmentId}`;
+                const value = draft[key] || {
+                  unitNumber: assessment.unitNumber,
+                  weightPercent: assessment.weightPercent
+                };
+                return `
+                  <div data-assessment-row data-assessment-type="${assessment.assessmentType}" data-assessment-id="${escapeExamHtml(assessment.assessmentId)}"
+                    class="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_9rem_8rem] gap-2 items-center rounded-xl border border-slate-200 p-3">
+                    <div>
+                      <div class="font-semibold text-sm text-slate-800">${escapeExamHtml(assessment.title)}</div>
+                      <div class="text-[11px] text-slate-500">${assessment.assessmentType === 'task' ? 'Tarea' : 'Examen'} • Valor máximo: ${assessment.maxPoints} pts.</div>
+                    </div>
+                    <label class="text-xs">
+                      <span class="block font-semibold text-slate-600 mb-1">Unidad</span>
+                      <select data-assessment-unit onchange="updateAssessmentWeightRow(this); cacheAssessmentWeightDraft();"
+                        class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2">
+                        <option value="" ${value.unitNumber == null ? 'selected' : ''}>Sin asignar</option>
+                        ${Array.from({ length: unitCount }, (_, index) => index + 1).map(unit => `<option value="${unit}" ${Number(value.unitNumber) === unit ? 'selected' : ''}>Unidad ${unit}</option>`).join('')}
+                      </select>
+                    </label>
+                    <label class="text-xs">
+                      <span class="block font-semibold text-slate-600 mb-1">Porcentaje</span>
+                      <div class="relative">
+                        <input data-assessment-weight type="number" min="0.1" max="100" step="0.1"
+                          value="${value.weightPercent ?? ''}" ${value.unitNumber == null ? 'disabled' : ''}
+                          oninput="cacheAssessmentWeightDraft(); updateAssessmentWeightSummary();"
+                          class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 pr-7 disabled:bg-slate-100" />
+                        <span class="absolute right-2 top-2 text-slate-400">%</span>
+                      </div>
+                    </label>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : '<p class="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-500">Publica una tarea o un examen para comenzar a distribuir la calificación.</p>'}
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2" data-weight-summary>
+            ${Array.from({ length: unitCount }, (_, index) => index + 1).map(unit => `<div data-unit-weight-summary="${unit}" class="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">Unidad ${unit}: sin actividades</div>`).join('')}
+          </div>
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p class="text-[11px] text-slate-500">Para calcular una unidad, sus actividades asignadas deben sumar exactamente 100%. Las actividades nuevas quedan sin asignar hasta que las ponderes.</p>
+            <button type="submit" ${assessments.length ? '' : 'disabled'}
+              class="shrink-0 rounded-xl bg-indigo-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50">
+              Guardar ponderaciones
+            </button>
+          </div>
+        </form>
+      `;
+    }
+
+    function renderTeacherAssessmentGradebook(target, assessments) {
+      const unitCount = getSubjectUnitCount(target.subjectId, target.period);
+      const enrollments = state.enrollments.filter(enrollment =>
+        String(enrollment.subjectId) === String(target.subjectId) &&
+        String(enrollment.semesterPeriod) === String(target.period)
+      );
+      if (!enrollments.length) {
+        return '<p class="rounded-xl border border-dashed border-slate-300 p-5 text-sm text-slate-500">No hay alumnos inscritos en esta materia y periodo.</p>';
+      }
+      return `
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-[900px] text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 uppercase text-[11px]">
+                <th class="py-3 px-3">Matrícula</th>
+                <th class="py-3 px-3">Alumno</th>
+                ${Array.from({ length: unitCount }, (_, index) => index + 1).map(unit => `<th class="py-3 px-3 text-center">Unidad ${unit}</th>`).join('')}
+                <th class="py-3 px-3 text-center">Promedio acumulado</th>
+                <th class="py-3 px-3 text-center">Evaluaciones</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${enrollments.map(enrollment => {
+                const student = getStudentById(enrollment.studentId);
+                const unitGrades = Array.from({ length: unitCount }, (_, index) => index + 1).map(unit =>
+                  getUnitAssessmentGrade(assessments, enrollment.studentId, unit)
+                );
+                const cumulative = getCumulativeAssessmentGrade(assessments, enrollment.studentId, unitCount);
+                return `
+                  <tr class="hover:bg-slate-50">
+                    <td class="py-3 px-3 font-mono text-slate-600">${escapeExamHtml(student.matricula)}</td>
+                    <td class="py-3 px-3 font-bold text-slate-900">${escapeExamHtml(student.name)}</td>
+                    ${unitGrades.map(result => `
+                      <td class="py-3 px-3 text-center">
+                        ${getGradeBadge(result.grade)}
+                        <div class="mt-1 text-[10px] text-slate-500">${result.gradedWeight.toFixed(1)}% evaluado</div>
+                      </td>
+                    `).join('')}
+                    <td class="py-3 px-3 text-center">
+                      ${getGradeBadge(cumulative.grade)}
+                      <div class="mt-1 text-[10px] text-slate-500">${cumulative.completedUnits}/${unitCount} unidades</div>
+                    </td>
+                    <td class="py-3 px-3 text-center">
+                      <details class="text-left">
+                        <summary class="cursor-pointer font-semibold text-indigo-700">Ver detalle</summary>
+                        <div class="mt-2 min-w-72 space-y-1">${renderAssessmentScoreDetails(assessments, enrollment.studentId)}</div>
+                      </details>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderLegacyTeacherGradeCapture() {
+      const mySubjects = state.subjects.filter(subject =>
+        String(subject.teacherId) === String(state.currentUser.id)
+      );
+      const selectedSubId = state.selectedTeacherSub && mySubjects.some(subject => subject.id === state.selectedTeacherSub)
         ? state.selectedTeacherSub
         : (mySubjects[0] ? mySubjects[0].id : '');
-      const rows = state.enrollments.filter(e => e.subjectId === selectedSubId);
-
+      const rows = state.enrollments.filter(enrollment => enrollment.subjectId === selectedSubId);
       return `
-        <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
-            <div>
-              <h3 class="font-bold text-slate-900">Acta Docente de Calificaciones Parciales</h3>
-              <p class="text-xs text-slate-500">Captura las evaluaciones de tus alumnos.</p>
-            </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 uppercase text-[11px]">
+                <th class="py-3 px-3">Matrícula</th>
+                <th class="py-3 px-3">Alumno</th>
+                <th class="py-3 px-3 text-center">Parcial 1</th>
+                <th class="py-3 px-3 text-center">Parcial 2</th>
+                <th class="py-3 px-3 text-center">Parcial 3</th>
+                <th class="py-3 px-3 text-center">Promedio registrado</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${rows.map(enrollment => {
+                const student = getStudentById(enrollment.studentId);
+                return `
+                  <tr class="hover:bg-slate-50">
+                    <td class="py-3 px-3 font-mono text-slate-600">${escapeExamHtml(student.matricula)}</td>
+                    <td class="py-3 px-3 font-bold text-slate-900">${escapeExamHtml(student.name)}</td>
+                    ${['p1', 'p2', 'p3'].map(field => `
+                      <td class="py-3 px-3 text-center">
+                        <input type="number" step="0.1" min="0" max="10" value="${enrollment[field] ?? ''}"
+                          onchange="updateEnrollmentGrade('${enrollment.id}', '${field}', this.value)"
+                          class="w-16 text-center py-1 bg-slate-50 border border-slate-300 rounded-lg font-semibold" />
+                      </td>
+                    `).join('')}
+                    <td class="py-3 px-3 text-center">${getGradeBadge(calcFinalGrade(enrollment))}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+        ${mySubjects.length ? `
+          <label class="block mt-4 text-xs font-semibold text-slate-600">
+            Materia para captura parcial
             <select onchange="state.selectedTeacherSub = this.value; renderActiveTab();"
-              class="bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800">
-              ${mySubjects.map(s => `<option value="${s.id}" ${s.id === selectedSubId ? 'selected' : ''}>${s.name} (${s.grupo})</option>`).join('')}
+              class="ml-2 rounded-lg border border-slate-300 bg-white px-3 py-2">
+              ${mySubjects.map(subject => `<option value="${subject.id}" ${subject.id === selectedSubId ? 'selected' : ''}>${escapeExamHtml(subject.name)} (${escapeExamHtml(subject.grupo)})</option>`).join('')}
             </select>
-          </div>
-          <div class="overflow-x-auto">
-            <table class="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr class="border-b border-slate-200 text-slate-500 uppercase text-[11px]">
-                  <th class="py-3 px-3">Matrícula</th>
-                  <th class="py-3 px-3">Alumno</th>
-                  <th class="py-3 px-3 text-center">Parcial 1</th>
-                  <th class="py-3 px-3 text-center">Parcial 2</th>
-                  <th class="py-3 px-3 text-center">Parcial 3</th>
-                  <th class="py-3 px-3 text-center">Promedio Final</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-slate-100">
-                ${rows.map(enr => {
-                  const st = getStudentById(enr.studentId);
-                  const avg = calcFinalGrade(enr);
-                  return `
-                    <tr class="hover:bg-slate-50">
-                      <td class="py-3 px-3 font-mono text-slate-600">${st.matricula}</td>
-                      <td class="py-3 px-3 font-bold text-slate-900">${st.name}</td>
-                      <td class="py-3 px-3 text-center"><input type="number" step="0.1" min="0" max="10" value="${enr.p1}" onchange="updateEnrollmentGrade('${enr.id}', 'p1', this.value)" class="w-16 text-center py-1 bg-slate-50 border border-slate-300 rounded-lg font-semibold" /></td>
-                      <td class="py-3 px-3 text-center"><input type="number" step="0.1" min="0" max="10" value="${enr.p2}" onchange="updateEnrollmentGrade('${enr.id}', 'p2', this.value)" class="w-16 text-center py-1 bg-slate-50 border border-slate-300 rounded-lg font-semibold" /></td>
-                      <td class="py-3 px-3 text-center"><input type="number" step="0.1" min="0" max="10" value="${enr.p3}" onchange="updateEnrollmentGrade('${enr.id}', 'p3', this.value)" class="w-16 text-center py-1 bg-slate-50 border border-slate-300 rounded-lg font-semibold" /></td>
-                      <td class="py-3 px-3 text-center">${getGradeBadge(avg)}</td>
-                    </tr>
-                  `;
-                }).join('')}
-              </tbody>
-            </table>
-          </div>
+          </label>
+        ` : ''}
+      `;
+    }
+
+    function renderMaestroCalificar() {
+      const targets = getTeacherExamTargets();
+      const selectedKey = state.selectedTeacherGradeTarget;
+      const target = targets.find(item => `${item.subjectId}|${item.period}` === selectedKey) || targets[0] || null;
+      const assessments = target ? getAssessmentsForTarget(target, true) : [];
+      const draftKey = target ? assessmentTargetKey(target) : '';
+      return `
+        <div class="space-y-6">
+          <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+              <div>
+                <h3 class="font-bold text-slate-900">Configurar calificación por unidad</h3>
+                <p class="text-xs text-slate-500 mt-1">Distribuye el 100% de cada unidad entre sus tareas y exámenes publicados.</p>
+              </div>
+              ${targets.length ? `
+                <select onchange="state.selectedTeacherGradeTarget = this.value; renderActiveTab();"
+                  class="rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800">
+                  ${targets.map(item => `<option value="${escapeExamHtml(`${item.subjectId}|${item.period}`)}" ${item === target ? 'selected' : ''}>${escapeExamHtml(item.label)}</option>`).join('')}
+                </select>
+              ` : ''}
+            </div>
+            ${target ? renderTeacherAssessmentAllocations(target, assessments) :
+              '<div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">No tienes materias asignadas con periodo escolar. Solicita a Control Escolar que revise tu horario.</div>'}
+          </section>
+          ${target ? `
+            <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+              <div>
+                <h3 class="font-bold text-slate-900">Calificaciones de alumnos por unidad</h3>
+                <p class="text-xs text-slate-500 mt-1">${escapeExamHtml(target.label)} • Los pendientes no se incluyen; la unidad se calcula proporcionalmente con el peso ya calificado. El acumulado promedia las unidades con calificación.</p>
+              </div>
+              ${renderTeacherAssessmentGradebook(target, assessments)}
+            </section>
+          ` : ''}
+          <details class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <summary class="cursor-pointer font-bold text-slate-800">Captura histórica de calificaciones parciales</summary>
+            <p class="mt-2 mb-4 text-xs text-slate-500">Se conserva para consultar y actualizar los parciales registrados anteriormente; no cambia las ponderaciones de tareas y exámenes.</p>
+            ${renderLegacyTeacherGradeCapture()}
+          </details>
         </div>
       `;
     }
@@ -4390,6 +4887,59 @@
       renderActiveTab();
     }
 
+    function renderStudentAssessmentGrades(enrollments) {
+      if (!enrollments.length) return '';
+      return `
+        <section class="space-y-4">
+          <div>
+            <h3 class="font-bold text-slate-900">Calificaciones de tareas y exámenes</h3>
+            <p class="text-xs text-slate-500 mt-1">Cada unidad se calcula con las actividades calificadas y sus ponderaciones. El promedio acumulado es el promedio simple de las unidades con calificación.</p>
+          </div>
+          ${enrollments.map(enrollment => {
+            const subject = getSubjectById(enrollment.subjectId);
+            const target = {
+              subjectId: enrollment.subjectId,
+              period: enrollment.semesterPeriod
+            };
+            const assessments = getAssessmentsForTarget(target);
+            const unitCount = getSubjectUnitCount(target.subjectId, target.period);
+            const cumulative = getCumulativeAssessmentGrade(assessments, state.currentUser.dbId, unitCount);
+            return `
+              <article class="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h4 class="font-bold text-slate-900">${escapeExamHtml(subject.name)}</h4>
+                    <p class="text-[11px] text-slate-500">${escapeExamHtml(subject.clave)} • ${escapeExamHtml(enrollment.semesterPeriod || '')}</p>
+                  </div>
+                  <div class="text-right">
+                    <div class="text-[10px] uppercase font-bold text-slate-500">Promedio acumulado</div>
+                    ${getGradeBadge(cumulative.grade)}
+                    <div class="mt-1 text-[10px] text-slate-500">${cumulative.completedUnits}/${unitCount} unidades</div>
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                  ${Array.from({ length: unitCount }, (_, index) => index + 1).map(unit => {
+                    const result = getUnitAssessmentGrade(assessments, state.currentUser.dbId, unit);
+                    return `
+                      <div class="rounded-lg border border-slate-200 bg-white p-3 text-center">
+                        <div class="text-[10px] font-bold uppercase text-slate-500">Unidad ${unit}</div>
+                        <div class="mt-1">${getGradeBadge(result.grade)}</div>
+                        <div class="mt-1 text-[10px] text-slate-500">${result.gradedWeight.toFixed(1)}% evaluado</div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+                <details>
+                  <summary class="cursor-pointer text-xs font-semibold text-indigo-700">Ver calificaciones de cada actividad</summary>
+                  <div class="mt-2">${renderAssessmentScoreDetails(assessments, state.currentUser.dbId)}</div>
+                </details>
+              </article>
+            `;
+          }).join('')}
+        </section>
+      `;
+    }
+
     function renderAlumnoBoleta() {
       const myEnrs = state.enrollments.filter(e => e.studentId === state.currentUser.id);
       return `
@@ -4443,6 +4993,7 @@
               </tbody>
             </table>
           </div>
+          ${renderStudentAssessmentGrades(myEnrs)}
         </div>
       `;
     }

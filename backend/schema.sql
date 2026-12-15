@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS subjects (
     group_name TEXT
 );
 
+CREATE TABLE IF NOT EXISTS subject_unit_configurations (
+    subject_id INTEGER NOT NULL,
+    semester_period TEXT NOT NULL,
+    unit_count INTEGER NOT NULL DEFAULT 4 CHECK (unit_count BETWEEN 1 AND 12),
+    PRIMARY KEY (subject_id, semester_period),
+    FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS student_grades (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -171,6 +179,10 @@ CREATE TABLE IF NOT EXISTS exams (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     published_at TEXT,
+    unit_number INTEGER CHECK (unit_number IS NULL OR unit_number BETWEEN 1 AND 12),
+    weight_percent REAL CHECK (
+        weight_percent IS NULL OR (weight_percent > 0 AND weight_percent <= 100)
+    ),
     FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
     FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -248,6 +260,10 @@ CREATE TABLE IF NOT EXISTS academic_tasks (
     task_type TEXT NOT NULL CHECK (task_type IN ('pdf', 'quiz')),
     due_at TEXT NOT NULL,
     max_points REAL NOT NULL CHECK (max_points > 0),
+    unit_number INTEGER CHECK (unit_number IS NULL OR unit_number BETWEEN 1 AND 12),
+    weight_percent REAL CHECK (
+        weight_percent IS NULL OR (weight_percent > 0 AND weight_percent <= 100)
+    ),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
     FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
