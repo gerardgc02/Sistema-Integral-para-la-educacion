@@ -119,7 +119,7 @@ Los perfiles comunes contienen contacto y datos opcionales; los perfiles de alum
 
 El portal registra en SQLite las materias, grupos, horarios, inscripciones, calificaciones, asistencia y expedientes editados. El arranque del backend aplica las migraciones compatibles con bases existentes. Los nuevos registros de demostración de `seed.sql` solo se cargan al inicializar una base nueva.
 
-Los docentes y Soporte pueden publicar libros PDF en la Biblioteca Virtual. Soporte conserva la edición y eliminación; los docentes pueden consultar el acervo y subir nuevos libros. Los metadatos se guardan en SQLite y los archivos en `backend/uploads/library/`; el backend crea la tabla y el directorio al iniciar y acepta PDF de hasta 25 MB. Incluye ese directorio en los respaldos junto con `backend/database.db`.
+Los docentes y Soporte pueden publicar libros PDF en la Biblioteca Virtual. Soporte conserva la edición y eliminación; los docentes pueden consultar el acervo y subir nuevos libros. Los metadatos se guardan en SQLite y los archivos en `backend/uploads/library/`; el backend crea la tabla y el directorio al iniciar y acepta PDF de hasta 500 MiB (524,288,000 bytes). En Nginx, configura `client_max_body_size 550M` y asegúrate de contar con espacio temporal suficiente para las subidas. Incluye ese directorio en los respaldos junto con `backend/database.db`.
 
 ### Exámenes y evidencias académicas
 

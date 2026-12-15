@@ -424,7 +424,8 @@ server {
     listen 80;
     server_name agora-cloud.net;
 
-    client_max_body_size 50M;
+    client_max_body_size 550M;
+    client_body_timeout 10m;
 
     root /home/development/Sistema-Integral-para-la-educacion/frontend;
     index login.html;
@@ -435,6 +436,7 @@ server {
 
     location /api/ {
         proxy_pass http://127.0.0.1:8000/api/;
+        proxy_read_timeout 10m;
 
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -445,6 +447,7 @@ server {
 ```
 
 La configuración supone que el backend utiliza el prefijo /api/. Debe verificarse que coincida con las rutas reales de FastAPI.
+El límite de la aplicación es 500 MiB (524,288,000 bytes); Nginx permite 550 MiB para incluir el encabezado multipart de la subida. Asegúrate de contar con al menos 1.5 GB libres por cada subida máxima concurrente para los archivos temporales de Nginx y FastAPI.
 
 8.4. Habilitar el sitio
 ```bash

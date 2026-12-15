@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 
 
 PDF_DIRECTORY = Path(__file__).resolve().parent / "uploads" / "library"
-MAX_PDF_SIZE = 25 * 1024 * 1024
+MAX_PDF_SIZE = 500 * 1024 * 1024
 
 ## @defgroup logging_config Configuración de Logging
 ## @{
@@ -744,7 +744,7 @@ async def _store_library_pdf(upload: UploadFile) -> tuple[str, str, int, Path]:
                 if size > MAX_PDF_SIZE:
                     raise HTTPException(
                         status_code=413,
-                        detail="El PDF supera el límite de 25 MB.",
+                        detail="El PDF supera el límite de 500 MB.",
                     )
                 if len(header) < 1024:
                     header.extend(chunk[: 1024 - len(header)])
