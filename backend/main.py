@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 
 PDF_DIRECTORY = Path(__file__).resolve().parent / "uploads" / "library"
+TASK_PDF_DIRECTORY = Path(__file__).resolve().parent / "uploads" / "tasks"
 MAX_PDF_SIZE = 500 * 1024 * 1024
 
 ## @defgroup logging_config Configuración de Logging
@@ -277,6 +278,69 @@ def migrate_roles():
                 ON exam_attempts (student_id, exam_id, attempt_number);
             CREATE INDEX IF NOT EXISTS idx_exam_open_answers_attempt
                 ON exam_attempt_open_answers (attempt_id, question_id);
+            CREATE TABLE IF NOT EXISTS academic_tasks (
+                id TEXT PRIMARY KEY,
+                subject_id INTEGER NOT NULL,
+                teacher_id INTEGER NOT NULL,
+                semester_period TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                task_type TEXT NOT NULL CHECK (task_type IN ('pdf', 'quiz')),
+                due_at TEXT NOT NULL,
+                max_points REAL NOT NULL CHECK (max_points > 0),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+                FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS academic_task_questions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                question_type TEXT NOT NULL
+                    CHECK (question_type IN ('multiple_choice', 'true_false', 'open_response')),
+                prompt TEXT NOT NULL,
+                options_json TEXT NOT NULL,
+                correct_index INTEGER,
+                points REAL NOT NULL CHECK (points > 0),
+                UNIQUE (task_id, position),
+                FOREIGN KEY (task_id) REFERENCES academic_tasks(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS academic_task_submissions (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                student_id INTEGER NOT NULL,
+                submitted_at TEXT NOT NULL,
+                is_late INTEGER NOT NULL DEFAULT 0 CHECK (is_late IN (0, 1)),
+                status TEXT NOT NULL DEFAULT 'pending_review'
+                    CHECK (status IN ('pending_review', 'graded')),
+                score REAL,
+                feedback TEXT NOT NULL DEFAULT '',
+                original_filename TEXT,
+                stored_filename TEXT UNIQUE,
+                file_size INTEGER,
+                note TEXT NOT NULL DEFAULT '',
+                UNIQUE (task_id, student_id),
+                FOREIGN KEY (task_id) REFERENCES academic_tasks(id) ON DELETE CASCADE,
+                FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS academic_task_answers (
+                submission_id TEXT NOT NULL,
+                question_id INTEGER NOT NULL,
+                answer_index INTEGER,
+                answer_text TEXT NOT NULL DEFAULT '',
+                is_correct INTEGER,
+                points_awarded REAL,
+                feedback TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (submission_id, question_id),
+                FOREIGN KEY (submission_id) REFERENCES academic_task_submissions(id) ON DELETE CASCADE,
+                FOREIGN KEY (question_id) REFERENCES academic_task_questions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_academic_tasks_teacher
+                ON academic_tasks (teacher_id, due_at);
+            CREATE INDEX IF NOT EXISTS idx_academic_task_submissions_student
+                ON academic_task_submissions (student_id, task_id);
+            CREATE INDEX IF NOT EXISTS idx_academic_task_answers_submission
+                ON academic_task_answers (submission_id, question_id);
             """
         )
         conn.execute(
@@ -640,6 +704,35 @@ class OpenAnswerGradePayload(BaseModel):
     feedback: str = Field("", max_length=5000)
 
 
+class TaskPayload(BaseModel):
+    teacher_id: int
+    subject_id: int
+    semester_period: str = Field(..., min_length=1, max_length=50)
+    title: str = Field(..., min_length=1, max_length=200)
+    description: str = Field("", max_length=5000)
+    task_type: Literal["pdf", "quiz"]
+    due_at: datetime
+    max_points: Optional[float] = Field(None, gt=0)
+    questions: list[ExamQuestionPayload] = Field(default_factory=list)
+
+
+class TaskAnswerPayload(BaseModel):
+    question_id: int
+    answer_index: Optional[int] = Field(None, ge=0)
+    answer_text: Optional[str] = Field(None, max_length=10000)
+
+
+class TaskQuizSubmissionPayload(BaseModel):
+    student_id: int
+    answers: list[TaskAnswerPayload]
+
+
+class TaskGradePayload(BaseModel):
+    teacher_id: int
+    points: float = Field(..., ge=0)
+    feedback: str = Field("", max_length=5000)
+
+
 PORTAL_STATE_RESOURCES = {
     "assignments",
     "libraryBooks",
@@ -959,9 +1052,9 @@ def delete_library_book(book_id: str):
     return {"message": "Libro eliminado correctamente."}
 
 
-def _utc_datetime(value: datetime) -> datetime:
+def _utc_datetime(value: datetime, context: str = "examen") -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
-        raise HTTPException(status_code=422, detail="Las fechas del examen deben incluir zona horaria.")
+        raise HTTPException(status_code=422, detail=f"Las fechas de {context} deben incluir zona horaria.")
     return value.astimezone(timezone.utc)
 
 
@@ -992,15 +1085,20 @@ def _exam_record(conn: sqlite3.Connection, exam_id: str) -> Optional[sqlite3.Row
     ).fetchone()
 
 
-def _normalise_exam_questions(questions: list[ExamQuestionPayload]) -> list[dict[str, Any]]:
+def _normalise_questions(
+    questions: list[ExamQuestionPayload],
+    activity_name: str,
+) -> list[dict[str, Any]]:
     if not questions:
-        raise HTTPException(status_code=400, detail="Agrega al menos un reactivo al examen.")
+        raise HTTPException(status_code=400, detail=f"Agrega al menos un reactivo para {activity_name}.")
 
     result = []
     for position, question in enumerate(questions):
         prompt = question.prompt.strip()
         if not prompt:
             raise HTTPException(status_code=400, detail=f"El reactivo {position + 1} no tiene pregunta.")
+        if not math.isfinite(question.points):
+            raise HTTPException(status_code=400, detail=f"Los puntos del reactivo {position + 1} no son válidos.")
 
         if question.question_type == "open_response":
             options = []
@@ -1027,6 +1125,32 @@ def _normalise_exam_questions(questions: list[ExamQuestionPayload]) -> list[dict
             "points": question.points,
         })
     return result
+
+
+def _insert_task_questions(
+    conn: sqlite3.Connection,
+    task_id: str,
+    questions: list[dict[str, Any]],
+) -> None:
+    conn.executemany(
+        """
+        INSERT INTO academic_task_questions (
+            task_id, position, question_type, prompt, options_json, correct_index, points
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                task_id,
+                question["position"],
+                question["question_type"],
+                question["prompt"],
+                json.dumps(question["options"], ensure_ascii=False),
+                question["correct_index"] if question["question_type"] != "open_response" else None,
+                question["points"],
+            )
+            for question in questions
+        ],
+    )
 
 
 def _insert_exam_questions(
@@ -1369,7 +1493,7 @@ def _validated_exam_data(conn: sqlite3.Connection, payload: ExamPayload) -> dict
         "instructions": payload.instructions.strip(),
         "opens_at": opens_at.isoformat(),
         "closes_at": closes_at.isoformat(),
-        "questions": _normalise_exam_questions(payload.questions),
+        "questions": _normalise_questions(payload.questions, "el examen"),
     }
 
 
@@ -1912,6 +2036,686 @@ def grade_open_exam_answer(
         pending = _pending_manual_review_count(conn, attempt_id)
         conn.commit()
     return _attempt_result(updated, pending)
+
+
+def _validate_task_teacher(
+    conn: sqlite3.Connection,
+    teacher_id: int,
+    subject_id: int,
+    semester_period: str,
+) -> None:
+    teacher = conn.execute(
+        "SELECT id FROM users WHERE id = ? AND role_id = 2 AND is_active = 1",
+        (teacher_id,),
+    ).fetchone()
+    if not teacher:
+        raise HTTPException(status_code=403, detail="Solo un docente activo puede crear esta tarea.")
+    assignment = conn.execute(
+        """
+        SELECT 1 FROM schedules
+        WHERE user_id = ? AND subject_id = ? AND semester_period = ?
+        LIMIT 1
+        """,
+        (teacher_id, subject_id, semester_period),
+    ).fetchone()
+    if not assignment:
+        raise HTTPException(status_code=403, detail="La materia y el periodo no están asignados a este docente.")
+
+
+def _validate_task_student(
+    conn: sqlite3.Connection,
+    student_id: int,
+    task: sqlite3.Row,
+) -> None:
+    student = conn.execute(
+        "SELECT id FROM users WHERE id = ? AND role_id = 1 AND is_active = 1",
+        (student_id,),
+    ).fetchone()
+    if not student:
+        raise HTTPException(status_code=403, detail="Solo un alumno activo puede entregar esta tarea.")
+    enrollment = conn.execute(
+        """
+        SELECT 1 FROM student_grades
+        WHERE user_id = ? AND subject_id = ? AND semester_period = ?
+        LIMIT 1
+        """,
+        (student_id, task["subject_id"], task["semester_period"]),
+    ).fetchone()
+    if not enrollment:
+        raise HTTPException(status_code=403, detail="El alumno no está inscrito en esta materia y periodo.")
+
+
+def _academic_task_record(
+    conn: sqlite3.Connection,
+    task_id: str,
+) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT t.*, s.name AS subject_name, s.code AS subject_code,
+               u.full_name AS teacher_name
+        FROM academic_tasks t
+        JOIN subjects s ON s.id = t.subject_id
+        JOIN users u ON u.id = t.teacher_id
+        WHERE t.id = ?
+        """,
+        (task_id,),
+    ).fetchone()
+
+
+def _academic_task_questions(
+    conn: sqlite3.Connection,
+    task_id: str,
+    include_answer_key: bool,
+) -> list[dict[str, Any]]:
+    questions = []
+    for row in conn.execute(
+        """
+        SELECT id, position, question_type, prompt, options_json, correct_index, points
+        FROM academic_task_questions
+        WHERE task_id = ?
+        ORDER BY position
+        """,
+        (task_id,),
+    ).fetchall():
+        question = {
+            "id": row["id"],
+            "position": row["position"],
+            "questionType": row["question_type"],
+            "prompt": row["prompt"],
+            "options": json.loads(row["options_json"]),
+            "points": row["points"],
+        }
+        if include_answer_key and row["question_type"] != "open_response":
+            question["correctIndex"] = row["correct_index"]
+        questions.append(question)
+    return questions
+
+
+def _academic_task_submission_record(
+    conn: sqlite3.Connection,
+    submission_id: str,
+) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT sub.*, u.full_name AS student_name, p.student_code,
+               t.task_type, t.teacher_id, t.max_points, t.id AS parent_task_id
+        FROM academic_task_submissions sub
+        JOIN users u ON u.id = sub.student_id
+        LEFT JOIN student_profiles p ON p.user_id = sub.student_id
+        JOIN academic_tasks t ON t.id = sub.task_id
+        WHERE sub.id = ?
+        """,
+        (submission_id,),
+    ).fetchone()
+
+
+def _academic_task_submission_response(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    include_answer_key: bool,
+) -> dict[str, Any]:
+    answers = []
+    answer_rows = conn.execute(
+        """
+        SELECT a.question_id, a.answer_index, a.answer_text, a.is_correct,
+               a.points_awarded, a.feedback, q.question_type, q.prompt,
+               q.options_json, q.correct_index, q.points
+        FROM academic_task_answers a
+        JOIN academic_task_questions q ON q.id = a.question_id
+        WHERE a.submission_id = ?
+        ORDER BY q.position
+        """,
+        (row["id"],),
+    ).fetchall()
+    for answer in answer_rows:
+        is_open = answer["question_type"] == "open_response"
+        options = json.loads(answer["options_json"])
+        item = {
+            "questionId": answer["question_id"],
+            "questionType": answer["question_type"],
+            "prompt": answer["prompt"],
+            "answer": answer["answer_text"] if is_open else options[answer["answer_index"]],
+            "points": answer["points"],
+            "pointsAwarded": answer["points_awarded"],
+            "pendingReview": bool(is_open and answer["points_awarded"] is None),
+            "feedback": answer["feedback"],
+        }
+        if not is_open:
+            item["isCorrect"] = bool(answer["is_correct"])
+            if include_answer_key:
+                item["correctAnswer"] = options[answer["correct_index"]]
+        answers.append(item)
+
+    pending_count = sum(answer["pendingReview"] for answer in answers)
+    return {
+        "id": row["id"],
+        "taskId": row["task_id"],
+        "studentId": row["student_id"],
+        "studentName": row["student_name"],
+        "studentCode": row["student_code"] or "",
+        "submittedAt": row["submitted_at"],
+        "isLate": bool(row["is_late"]),
+        "status": row["status"],
+        "score": row["score"],
+        "maxPoints": row["max_points"],
+        "feedback": row["feedback"],
+        "note": row["note"],
+        "fileName": row["original_filename"] or "",
+        "fileSize": row["file_size"],
+        "fileUrl": (
+            f"/tasks/submissions/{row['id']}/file"
+            if row["stored_filename"]
+            else None
+        ),
+        "answers": answers,
+        "pendingReviewCount": pending_count,
+    }
+
+
+def _academic_task_response(
+    conn: sqlite3.Connection,
+    task: sqlite3.Row,
+    role_id: int,
+    user_id: int,
+) -> dict[str, Any]:
+    include_answer_key = role_id != 1
+    result = {
+        "id": task["id"],
+        "subjectId": task["subject_id"],
+        "subjectName": task["subject_name"],
+        "subjectCode": task["subject_code"],
+        "teacherId": task["teacher_id"],
+        "teacherName": task["teacher_name"],
+        "semesterPeriod": task["semester_period"],
+        "title": task["title"],
+        "description": task["description"],
+        "taskType": task["task_type"],
+        "dueAt": task["due_at"],
+        "maxPoints": task["max_points"],
+        "createdAt": task["created_at"],
+        "questions": _academic_task_questions(conn, task["id"], include_answer_key),
+    }
+    if role_id == 1:
+        submissions = conn.execute(
+            """
+            SELECT id FROM academic_task_submissions
+            WHERE task_id = ? AND student_id = ?
+            """,
+            (task["id"], user_id),
+        ).fetchall()
+    else:
+        submissions = conn.execute(
+            """
+            SELECT id FROM academic_task_submissions
+            WHERE task_id = ?
+            ORDER BY submitted_at, student_id
+            """,
+            (task["id"],),
+        ).fetchall()
+    result["submissions"] = [
+        _academic_task_submission_response(
+            conn,
+            _academic_task_submission_record(conn, submission["id"]),
+            include_answer_key,
+        )
+        for submission in submissions
+    ]
+    return result
+
+
+async def _store_academic_task_pdf(
+    upload: UploadFile,
+) -> tuple[str, str, int, Path]:
+    TASK_PDF_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    stored_filename = f"{uuid.uuid4().hex}.pdf"
+    destination = TASK_PDF_DIRECTORY / stored_filename
+    temp_path: Optional[Path] = None
+    size = 0
+    header = bytearray()
+    original_filename = Path((upload.filename or "entrega.pdf").replace("\\", "/")).name
+    original_filename = original_filename[:255] or "entrega.pdf"
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=TASK_PDF_DIRECTORY, prefix=".upload-", suffix=".tmp", delete=False
+        ) as temp_file:
+            temp_path = Path(temp_file.name)
+            while chunk := await upload.read(64 * 1024):
+                size += len(chunk)
+                if size > MAX_PDF_SIZE:
+                    raise HTTPException(status_code=413, detail="El PDF supera el límite de 500 MB.")
+                if len(header) < 1024:
+                    header.extend(chunk[: 1024 - len(header)])
+                temp_file.write(chunk)
+
+        if size == 0 or b"%PDF-" not in header:
+            raise HTTPException(status_code=400, detail="El archivo seleccionado no es un PDF válido.")
+        os.replace(temp_path, destination)
+        return original_filename, stored_filename, size, destination
+    finally:
+        await upload.close()
+        if temp_path and temp_path.exists():
+            temp_path.unlink()
+
+
+def _submission_is_late(task: sqlite3.Row) -> bool:
+    return datetime.now(timezone.utc) > _parse_stored_datetime(task["due_at"])
+
+
+def _refresh_academic_task_submission(
+    conn: sqlite3.Connection,
+    submission_id: str,
+) -> sqlite3.Row:
+    pending = conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM academic_task_answers a
+        JOIN academic_task_questions q ON q.id = a.question_id
+        WHERE a.submission_id = ?
+          AND q.question_type = 'open_response'
+          AND a.points_awarded IS NULL
+        """,
+        (submission_id,),
+    ).fetchone()[0]
+    if pending:
+        conn.execute(
+            "UPDATE academic_task_submissions SET status = 'pending_review', score = NULL WHERE id = ?",
+            (submission_id,),
+        )
+    else:
+        score = conn.execute(
+            "SELECT COALESCE(SUM(points_awarded), 0) FROM academic_task_answers WHERE submission_id = ?",
+            (submission_id,),
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE academic_task_submissions SET status = 'graded', score = ? WHERE id = ?",
+            (score, submission_id),
+        )
+    return _academic_task_submission_record(conn, submission_id)
+
+
+def _validated_task_submission(
+    conn: sqlite3.Connection,
+    task_id: str,
+    student_id: int,
+    expected_type: str,
+) -> sqlite3.Row:
+    task = _academic_task_record(conn, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Tarea no encontrada.")
+    if task["task_type"] != expected_type:
+        raise HTTPException(status_code=409, detail="El tipo de entrega no corresponde a esta tarea.")
+    _validate_task_student(conn, student_id, task)
+    existing = conn.execute(
+        "SELECT 1 FROM academic_task_submissions WHERE task_id = ? AND student_id = ?",
+        (task_id, student_id),
+    ).fetchone()
+    if existing:
+        raise HTTPException(status_code=409, detail="Ya existe una entrega para esta tarea.")
+    return task
+
+
+@app.get("/api/tasks")
+def get_academic_tasks(user_id: int):
+    with get_db() as conn:
+        user = conn.execute(
+            "SELECT id, role_id FROM users WHERE id = ? AND is_active = 1",
+            (user_id,),
+        ).fetchone()
+        if not user:
+            raise HTTPException(status_code=403, detail="La cuenta no está activa.")
+        role_id = user["role_id"]
+        if role_id == 2:
+            rows = conn.execute(
+                """
+                SELECT t.*, s.name AS subject_name, s.code AS subject_code,
+                       u.full_name AS teacher_name
+                FROM academic_tasks t
+                JOIN subjects s ON s.id = t.subject_id
+                JOIN users u ON u.id = t.teacher_id
+                WHERE t.teacher_id = ?
+                ORDER BY t.due_at, t.created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        elif role_id == 1:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT t.*, s.name AS subject_name, s.code AS subject_code,
+                       u.full_name AS teacher_name
+                FROM academic_tasks t
+                JOIN subjects s ON s.id = t.subject_id
+                JOIN users u ON u.id = t.teacher_id
+                JOIN student_grades g ON g.subject_id = t.subject_id
+                    AND g.semester_period = t.semester_period
+                    AND g.user_id = ?
+                ORDER BY t.due_at, t.created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        elif role_id in (3, 4, 5):
+            rows = conn.execute(
+                """
+                SELECT t.*, s.name AS subject_name, s.code AS subject_code,
+                       u.full_name AS teacher_name
+                FROM academic_tasks t
+                JOIN subjects s ON s.id = t.subject_id
+                JOIN users u ON u.id = t.teacher_id
+                ORDER BY t.created_at DESC
+                """
+            ).fetchall()
+        else:
+            raise HTTPException(status_code=403, detail="Este perfil no puede consultar tareas.")
+        return [_academic_task_response(conn, task, role_id, user_id) for task in rows]
+
+
+@app.post("/api/tasks", status_code=201)
+def create_academic_task(payload: TaskPayload):
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="La tarea requiere un título.")
+    description = payload.description.strip()
+    semester_period = payload.semester_period.strip()
+    due_at = _stored_datetime(payload.due_at)
+
+    if payload.task_type == "pdf":
+        if payload.max_points is None or not math.isfinite(payload.max_points):
+            raise HTTPException(status_code=400, detail="Indica un puntaje máximo válido para la tarea.")
+        if payload.questions:
+            raise HTTPException(status_code=400, detail="Una tarea de entrega PDF no puede incluir reactivos.")
+        max_points = payload.max_points
+        questions = []
+    else:
+        if payload.max_points is not None:
+            raise HTTPException(status_code=400, detail="El puntaje del cuestionario se calcula con sus reactivos.")
+        questions = _normalise_questions(payload.questions, "la tarea")
+        max_points = sum(question["points"] for question in questions)
+        if not math.isfinite(max_points):
+            raise HTTPException(status_code=400, detail="El puntaje total de la tarea no es válido.")
+
+    with get_db() as conn:
+        _validate_task_teacher(conn, payload.teacher_id, payload.subject_id, semester_period)
+        task_id = f"TK-{uuid.uuid4().hex}"
+        conn.execute(
+            """
+            INSERT INTO academic_tasks (
+                id, subject_id, teacher_id, semester_period, title, description,
+                task_type, due_at, max_points
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                task_id,
+                payload.subject_id,
+                payload.teacher_id,
+                semester_period,
+                title,
+                description,
+                payload.task_type,
+                due_at,
+                max_points,
+            ),
+        )
+        if questions:
+            _insert_task_questions(conn, task_id, questions)
+        conn.commit()
+        return {"id": task_id, "status": "published", "maxPoints": max_points}
+
+
+@app.post("/api/tasks/{task_id}/submissions/pdf", status_code=201)
+async def submit_academic_task_pdf(
+    task_id: str,
+    student_id: int = Form(...),
+    note: str = Form("", max_length=1000),
+    file: UploadFile = File(...),
+):
+    with get_db() as conn:
+        task = _validated_task_submission(conn, task_id, student_id, "pdf")
+
+    original_filename, stored_filename, size, file_path = await _store_academic_task_pdf(file)
+    submission_id = f"TS-{uuid.uuid4().hex}"
+    try:
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            task = _validated_task_submission(conn, task_id, student_id, "pdf")
+            submitted_at = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                """
+                INSERT INTO academic_task_submissions (
+                    id, task_id, student_id, submitted_at, is_late, status,
+                    original_filename, stored_filename, file_size, note
+                ) VALUES (?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?)
+                """,
+                (
+                    submission_id,
+                    task_id,
+                    student_id,
+                    submitted_at,
+                    int(_submission_is_late(task)),
+                    original_filename,
+                    stored_filename,
+                    size,
+                    note.strip(),
+                ),
+            )
+            conn.commit()
+            result = _academic_task_submission_response(
+                conn,
+                _academic_task_submission_record(conn, submission_id),
+                include_answer_key=False,
+            )
+    except Exception:
+        file_path.unlink(missing_ok=True)
+        raise
+    return result
+
+
+@app.post("/api/tasks/{task_id}/submissions/quiz", status_code=201)
+def submit_academic_task_quiz(task_id: str, payload: TaskQuizSubmissionPayload):
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        task = _validated_task_submission(conn, task_id, payload.student_id, "quiz")
+        questions = conn.execute(
+            """
+            SELECT id, question_type, options_json, correct_index, points
+            FROM academic_task_questions
+            WHERE task_id = ? ORDER BY position
+            """,
+            (task_id,),
+        ).fetchall()
+        answer_by_question = {answer.question_id: answer for answer in payload.answers}
+        question_ids = {question["id"] for question in questions}
+        if len(answer_by_question) != len(payload.answers) or set(answer_by_question) != question_ids:
+            raise HTTPException(status_code=400, detail="Responde cada reactivo una sola vez.")
+
+        submitted_at = datetime.now(timezone.utc).isoformat()
+        has_open_questions = any(question["question_type"] == "open_response" for question in questions)
+        submission_id = f"TS-{uuid.uuid4().hex}"
+        status = "pending_review" if has_open_questions else "graded"
+        conn.execute(
+            """
+            INSERT INTO academic_task_submissions (
+                id, task_id, student_id, submitted_at, is_late, status, score
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                submission_id,
+                task_id,
+                payload.student_id,
+                submitted_at,
+                int(_submission_is_late(task)),
+                status,
+                None if has_open_questions else 0,
+            ),
+        )
+        for question in questions:
+            answer = answer_by_question[question["id"]]
+            if question["question_type"] == "open_response":
+                answer_text = (answer.answer_text or "").strip()
+                if not answer_text:
+                    raise HTTPException(status_code=400, detail="Responde todas las preguntas abiertas.")
+                conn.execute(
+                    """
+                    INSERT INTO academic_task_answers (
+                        submission_id, question_id, answer_text
+                    ) VALUES (?, ?, ?)
+                    """,
+                    (submission_id, question["id"], answer_text),
+                )
+                continue
+
+            if answer.answer_index is None:
+                raise HTTPException(status_code=400, detail="Selecciona una respuesta para cada reactivo.")
+            options = json.loads(question["options_json"])
+            if answer.answer_index >= len(options):
+                raise HTTPException(status_code=400, detail="Una respuesta seleccionada no es válida.")
+            is_correct = answer.answer_index == question["correct_index"]
+            points_awarded = question["points"] if is_correct else 0
+            conn.execute(
+                """
+                INSERT INTO academic_task_answers (
+                    submission_id, question_id, answer_index, is_correct, points_awarded
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    submission_id,
+                    question["id"],
+                    answer.answer_index,
+                    int(is_correct),
+                    points_awarded,
+                ),
+            )
+        if not has_open_questions:
+            score = conn.execute(
+                "SELECT COALESCE(SUM(points_awarded), 0) FROM academic_task_answers WHERE submission_id = ?",
+                (submission_id,),
+            ).fetchone()[0]
+            conn.execute(
+                "UPDATE academic_task_submissions SET score = ? WHERE id = ?",
+                (score, submission_id),
+            )
+        conn.commit()
+        result = _academic_task_submission_record(conn, submission_id)
+        return _academic_task_submission_response(conn, result, include_answer_key=False)
+
+
+@app.put("/api/tasks/submissions/{submission_id}/grade")
+def grade_academic_task_pdf(submission_id: str, payload: TaskGradePayload):
+    with get_db() as conn:
+        submission = _academic_task_submission_record(conn, submission_id)
+        if not submission:
+            raise HTTPException(status_code=404, detail="Entrega de tarea no encontrada.")
+        if submission["teacher_id"] != payload.teacher_id:
+            raise HTTPException(status_code=403, detail="La entrega no pertenece a este docente.")
+        if submission["task_type"] != "pdf":
+            raise HTTPException(status_code=409, detail="Califica las respuestas abiertas por reactivo.")
+        if not math.isfinite(payload.points) or payload.points > submission["max_points"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"La calificación debe estar entre 0 y {submission['max_points']} puntos.",
+            )
+        conn.execute(
+            """
+            UPDATE academic_task_submissions
+            SET score = ?, feedback = ?, status = 'graded'
+            WHERE id = ?
+            """,
+            (payload.points, payload.feedback.strip(), submission_id),
+        )
+        conn.commit()
+        updated = _academic_task_submission_record(conn, submission_id)
+        return _academic_task_submission_response(conn, updated, include_answer_key=True)
+
+
+@app.put("/api/tasks/submissions/{submission_id}/answers/{question_id}/grade")
+def grade_academic_task_open_answer(
+    submission_id: str,
+    question_id: int,
+    payload: TaskGradePayload,
+):
+    with get_db() as conn:
+        submission = _academic_task_submission_record(conn, submission_id)
+        if not submission:
+            raise HTTPException(status_code=404, detail="Entrega de tarea no encontrada.")
+        if submission["teacher_id"] != payload.teacher_id:
+            raise HTTPException(status_code=403, detail="La entrega no pertenece a este docente.")
+        if submission["task_type"] != "quiz":
+            raise HTTPException(status_code=409, detail="Esta entrega no contiene reactivos.")
+        question = conn.execute(
+            """
+            SELECT question_type, points
+            FROM academic_task_questions
+            WHERE id = ? AND task_id = ?
+            """,
+            (question_id, submission["task_id"]),
+        ).fetchone()
+        if not question or question["question_type"] != "open_response":
+            raise HTTPException(status_code=404, detail="Reactivo abierto no encontrado.")
+        if not math.isfinite(payload.points) or payload.points > question["points"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"La calificación debe estar entre 0 y {question['points']} puntos.",
+            )
+        answer = conn.execute(
+            """
+            SELECT answer_text FROM academic_task_answers
+            WHERE submission_id = ? AND question_id = ?
+            """,
+            (submission_id, question_id),
+        ).fetchone()
+        if not answer or not answer["answer_text"].strip():
+            raise HTTPException(status_code=409, detail="El alumno no respondió este reactivo abierto.")
+        conn.execute(
+            """
+            UPDATE academic_task_answers
+            SET points_awarded = ?, feedback = ?
+            WHERE submission_id = ? AND question_id = ?
+            """,
+            (payload.points, payload.feedback.strip(), submission_id, question_id),
+        )
+        updated = _refresh_academic_task_submission(conn, submission_id)
+        conn.commit()
+        return _academic_task_submission_response(conn, updated, include_answer_key=True)
+
+
+@app.get("/api/tasks/submissions/{submission_id}/file")
+def get_academic_task_submission_file(submission_id: str, user_id: int):
+    with get_db() as conn:
+        submission = conn.execute(
+            """
+            SELECT sub.student_id, sub.stored_filename, sub.original_filename,
+                   t.teacher_id
+            FROM academic_task_submissions sub
+            JOIN academic_tasks t ON t.id = sub.task_id
+            WHERE sub.id = ?
+            """,
+            (submission_id,),
+        ).fetchone()
+        if not submission or not submission["stored_filename"]:
+            raise HTTPException(status_code=404, detail="Archivo de entrega no encontrado.")
+        user = conn.execute(
+            "SELECT role_id FROM users WHERE id = ? AND is_active = 1",
+            (user_id,),
+        ).fetchone()
+        if not user:
+            raise HTTPException(status_code=403, detail="La cuenta no está activa.")
+        role_id = user["role_id"]
+        allowed = (
+            (role_id == 1 and submission["student_id"] == user_id)
+            or (role_id == 2 and submission["teacher_id"] == user_id)
+            or role_id in (3, 4, 5)
+        )
+        if not allowed:
+            raise HTTPException(status_code=403, detail="No tienes permiso para consultar esta entrega.")
+
+    path = TASK_PDF_DIRECTORY / submission["stored_filename"]
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="El archivo de entrega ya no está disponible.")
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=submission["original_filename"],
+    )
+
 
 ## @}
 

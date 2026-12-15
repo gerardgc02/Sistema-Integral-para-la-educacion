@@ -237,3 +237,71 @@ CREATE INDEX IF NOT EXISTS idx_exam_attempts_student
     ON exam_attempts (student_id, exam_id, attempt_number);
 CREATE INDEX IF NOT EXISTS idx_exam_open_answers_attempt
     ON exam_attempt_open_answers (attempt_id, question_id);
+
+CREATE TABLE IF NOT EXISTS academic_tasks (
+    id TEXT PRIMARY KEY,
+    subject_id INTEGER NOT NULL,
+    teacher_id INTEGER NOT NULL,
+    semester_period TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    task_type TEXT NOT NULL CHECK (task_type IN ('pdf', 'quiz')),
+    due_at TEXT NOT NULL,
+    max_points REAL NOT NULL CHECK (max_points > 0),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+    FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS academic_task_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    question_type TEXT NOT NULL
+        CHECK (question_type IN ('multiple_choice', 'true_false', 'open_response')),
+    prompt TEXT NOT NULL,
+    options_json TEXT NOT NULL,
+    correct_index INTEGER,
+    points REAL NOT NULL CHECK (points > 0),
+    UNIQUE (task_id, position),
+    FOREIGN KEY (task_id) REFERENCES academic_tasks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS academic_task_submissions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    student_id INTEGER NOT NULL,
+    submitted_at TEXT NOT NULL,
+    is_late INTEGER NOT NULL DEFAULT 0 CHECK (is_late IN (0, 1)),
+    status TEXT NOT NULL DEFAULT 'pending_review'
+        CHECK (status IN ('pending_review', 'graded')),
+    score REAL,
+    feedback TEXT NOT NULL DEFAULT '',
+    original_filename TEXT,
+    stored_filename TEXT UNIQUE,
+    file_size INTEGER,
+    note TEXT NOT NULL DEFAULT '',
+    UNIQUE (task_id, student_id),
+    FOREIGN KEY (task_id) REFERENCES academic_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS academic_task_answers (
+    submission_id TEXT NOT NULL,
+    question_id INTEGER NOT NULL,
+    answer_index INTEGER,
+    answer_text TEXT NOT NULL DEFAULT '',
+    is_correct INTEGER,
+    points_awarded REAL,
+    feedback TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (submission_id, question_id),
+    FOREIGN KEY (submission_id) REFERENCES academic_task_submissions(id) ON DELETE CASCADE,
+    FOREIGN KEY (question_id) REFERENCES academic_task_questions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_academic_tasks_teacher
+    ON academic_tasks (teacher_id, due_at);
+CREATE INDEX IF NOT EXISTS idx_academic_task_submissions_student
+    ON academic_task_submissions (student_id, task_id);
+CREATE INDEX IF NOT EXISTS idx_academic_task_answers_submission
+    ON academic_task_answers (submission_id, question_id);

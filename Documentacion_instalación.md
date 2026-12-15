@@ -447,7 +447,7 @@ server {
 ```
 
 La configuración supone que el backend utiliza el prefijo /api/. Debe verificarse que coincida con las rutas reales de FastAPI.
-El límite de la aplicación es 500 MiB (524,288,000 bytes); Nginx permite 550 MiB para incluir el encabezado multipart de la subida. Asegúrate de contar con al menos 1.5 GB libres por cada subida máxima concurrente para los archivos temporales de Nginx y FastAPI.
+El límite de la aplicación es 500 MiB (524,288,000 bytes) para los PDF de biblioteca y entregas de tareas; Nginx permite 550 MiB para incluir el encabezado multipart de la subida. Asegúrate de contar con al menos 1.5 GB libres por cada subida máxima concurrente para los archivos temporales de Nginx y FastAPI. Los PDF entregados por alumnos se guardan en `backend/uploads/tasks/`; inclúyelos en los respaldos.
 
 8.4. Habilitar el sitio
 ```bash

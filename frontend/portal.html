@@ -316,6 +316,8 @@
 
       assignments: [],
 
+      tasks: [],
+
       exams: [],
 
       activeExamAttempt: null,
@@ -323,6 +325,8 @@
       examEditingId: null,
 
       examQuestionCounter: 0,
+
+      taskQuestionCounter: 0,
 
       examTimerInterval: null,
 
@@ -616,6 +620,14 @@
       updateExamNavBadge();
     }
 
+    async function loadTasksForUser(user = state.currentUser) {
+      if (!user?.dbId) {
+        state.tasks = [];
+        return;
+      }
+      state.tasks = await apiRequest(`tasks?user_id=${encodeURIComponent(user.dbId)}`);
+    }
+
     function getStudentExamAlertCount() {
       const now = Date.now();
       return state.exams.filter(exam =>
@@ -796,6 +808,7 @@
       const user = state.users.find(item => item.dbId === session.id);
       if (!user) throw new Error('La cuenta autenticada ya no está disponible en el padrón.');
       await loadExamsForUser(user);
+      await loadTasksForUser(user);
       loginAsUser(user);
     }
 
@@ -894,7 +907,7 @@
       maestro: [
         { id: 'doc-horario', label: 'Mi Horario y Clases', icon: 'fa-solid fa-calendar-week' },
         { id: 'doc-asistencia', label: 'Pase de Lista Digital', icon: 'fa-solid fa-clipboard-user' },
-        { id: 'doc-tareas', label: 'Tareas y Material Didáctico', icon: 'fa-solid fa-list-check' },
+        { id: 'doc-tareas', label: 'Tareas y Cuestionarios', icon: 'fa-solid fa-list-check' },
         { id: 'doc-examenes', label: 'Exámenes', icon: 'fa-solid fa-file-circle-question' },
         { id: 'doc-calificar', label: 'Captura de Calificaciones', icon: 'fa-solid fa-pen-to-square' },
         { id: 'biblioteca', label: 'Biblioteca Virtual (Consulta)', icon: 'fa-solid fa-book-open-reader' },
@@ -902,7 +915,7 @@
       ],
       alumno: [
         { id: 'alu-inicio', label: 'Mis Materias y Horario', icon: 'fa-solid fa-graduation-cap' },
-        { id: 'alu-tareas', label: 'Portal de Tareas y Guías', icon: 'fa-solid fa-cloud-arrow-up' },
+        { id: 'alu-tareas', label: 'Tareas y Cuestionarios', icon: 'fa-solid fa-cloud-arrow-up' },
         { id: 'alu-examenes', label: 'Mis Exámenes', icon: 'fa-solid fa-file-circle-question' },
         { id: 'alu-boleta', label: 'Boleta y Asistencias', icon: 'fa-solid fa-award' },
         { id: 'alu-tramites', label: 'Solicitar Trámite', icon: 'fa-solid fa-file-lines' },
@@ -1033,9 +1046,10 @@
           main.innerHTML = renderMaestroAsistencia();
           break;
         case 'doc-tareas':
-          titleEl.innerText = 'Tareas, Material Didáctico y Entregas';
-          subEl.innerText = 'Publica actividades con archivos de apoyo y evalúa documentos entregados';
+          titleEl.innerText = 'Tareas y Entregas';
+          subEl.innerText = 'Publica entregas PDF o cuestionarios y revisa las calificaciones';
           main.innerHTML = renderMaestroTareas();
+          initializeTaskQuestionEditor();
           break;
         case 'doc-examenes':
           titleEl.innerText = 'Exámenes • Creación y Seguimiento';
@@ -1056,7 +1070,7 @@
           main.innerHTML = renderAlumnoInicio();
           break;
         case 'alu-tareas':
-          titleEl.innerText = 'Portal de Tareas y Material Didáctico';
+          titleEl.innerText = 'Tareas y Cuestionarios';
           subEl.innerText = 'Descarga el material de apoyo de tus profesores y sube tus documentos de entrega';
           main.innerHTML = renderAlumnoTareas();
           break;
@@ -2506,7 +2520,7 @@
       renderActiveTab();
     }
 
-    function renderMaestroTareas() {
+    function renderLegacyMaestroTareas() {
       const mySubjects = state.subjects.filter(s => s.teacherId === state.currentUser.id);
       const myTasks = state.assignments.filter(a => mySubjects.some(s => s.id === a.subjectId));
 
@@ -2515,7 +2529,7 @@
           <!-- Create Assignment Form WITH DIDACTIC FILES -->
           <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs h-fit">
             <h3 class="font-bold text-slate-900 mb-4"><i class="fa-solid fa-plus-circle text-emerald-600 mr-1.5"></i>Asignar Nueva Tarea y Material</h3>
-            <form onsubmit="handleCreateAssignment(event)" class="space-y-3 text-xs">
+            <form onsubmit="handleCreateLegacyAssignment(event)" class="space-y-3 text-xs">
               <div>
                 <label class="block font-semibold text-slate-700 mb-1">Asignatura / Grupo</label>
                 <select id="tsk-sub" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl">
@@ -2647,7 +2661,7 @@
                                   value="${sItem.grade !== null ? sItem.grade : ''}"
                                   id="grade-input-${task.id}-${idx}"
                                   class="w-16 px-2 py-1.5 border border-slate-300 rounded-lg text-center font-bold" />
-                                <button onclick="gradeSubmission('${task.id}', ${idx})"
+                                <button onclick="gradeLegacySubmission('${task.id}', ${idx})"
                                   class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg cursor-pointer">
                                   Calificar
                                 </button>
@@ -2666,7 +2680,7 @@
       `;
     }
 
-    function handleCreateAssignment(e) {
+    function handleCreateLegacyAssignment(e) {
       e.preventDefault();
       const subjectId = document.getElementById('tsk-sub').value;
       const title = document.getElementById('tsk-title').value.trim();
@@ -2694,7 +2708,7 @@
       renderActiveTab();
     }
 
-    function gradeSubmission(taskId, subIdx) {
+    function gradeLegacySubmission(taskId, subIdx) {
       const task = state.assignments.find(t => t.id === taskId);
       const input = document.getElementById(`grade-input-${taskId}-${subIdx}`);
       if (!task || !input) return;
@@ -2708,6 +2722,395 @@
       task.submissions[subIdx].feedback = 'Actividad revisada y evaluada satisfactoriamente.';
       showToast(`Entrega calificada con ${val} puntos.`);
       renderActiveTab();
+    }
+
+    function renderMaestroTareas() {
+      const targets = getTeacherExamTargets();
+      const selectedTarget = targets.find(target => target.subjectId === state.selectedTeacherSub) || targets[0];
+      const defaultDueAt = toDateTimeLocal(
+        new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+      );
+      return `
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <section class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs h-fit">
+            <h3 class="font-bold text-slate-900 mb-1">Crear tarea</h3>
+            <p class="text-xs text-slate-500 mb-4">Elige entrega PDF o cuestionario. Las entregas tardías se aceptan y quedan marcadas.</p>
+            ${targets.length ? `
+              <form onsubmit="handleCreateAssignment(event)" class="space-y-3 text-xs">
+                <label class="block">
+                  <span class="block font-semibold text-slate-700 mb-1">Materia y periodo *</span>
+                  <select id="task-target" required class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl">
+                    ${targets.map(target => `
+                      <option value="${target.subjectId}|${escapeExamHtml(target.period)}" ${target === selectedTarget ? 'selected' : ''}>${escapeExamHtml(target.label)}</option>
+                    `).join('')}
+                  </select>
+                </label>
+                <label class="block">
+                  <span class="block font-semibold text-slate-700 mb-1">Título *</span>
+                  <input id="task-title" type="text" required maxlength="200" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl" />
+                </label>
+                <label class="block">
+                  <span class="block font-semibold text-slate-700 mb-1">Instrucciones</span>
+                  <textarea id="task-description" rows="3" maxlength="5000" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl"></textarea>
+                </label>
+                <label class="block">
+                  <span class="block font-semibold text-slate-700 mb-1">Tipo de tarea *</span>
+                  <select id="task-type" required onchange="updateTaskFormatFields()" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl">
+                    <option value="pdf">Entrega de archivo PDF</option>
+                    <option value="quiz">Cuestionario</option>
+                  </select>
+                </label>
+                <div id="task-pdf-points">
+                  <label class="block font-semibold text-slate-700 mb-1">Puntaje máximo *</label>
+                  <input id="task-max-points" type="number" min="0.1" max="1000" step="0.1" value="10" required class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl" />
+                  <p class="text-[11px] text-slate-500 mt-1">El PDF lo calificará el docente; máximo de carga: 500 MB.</p>
+                </div>
+                <section id="task-quiz-builder" class="hidden border-t border-slate-200 pt-3">
+                  <div class="flex items-center justify-between gap-3 mb-3">
+                    <h4 class="font-bold text-slate-800">Preguntas</h4>
+                    <button type="button" onclick="addTaskQuestion()" class="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold cursor-pointer">
+                      <i class="fa-solid fa-plus mr-1"></i>Agregar pregunta
+                    </button>
+                  </div>
+                  <div id="task-question-list" class="space-y-3"></div>
+                  <p class="text-[11px] text-slate-500 mt-2">Opción múltiple y verdadero/falso se califican automáticamente; las respuestas abiertas quedan pendientes de revisión.</p>
+                </section>
+                <label class="block">
+                  <span class="block font-semibold text-slate-700 mb-1">Fecha y hora límite *</span>
+                  <input id="task-due-at" type="datetime-local" required value="${defaultDueAt}" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl" />
+                </label>
+                <button type="submit" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl cursor-pointer">
+                  Publicar tarea
+                </button>
+              </form>
+            ` : '<div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">No tienes materias asignadas con horario y periodo. Solicita a Control Escolar que registre tu grupo antes de crear tareas.</div>'}
+          </section>
+          <section class="space-y-4">
+            <h3 class="font-bold text-slate-900">Tareas y entregas de mis grupos</h3>
+            ${renderAcademicTaskCards(state.tasks, true)}
+          </section>
+        </div>
+      `;
+    }
+
+    function renderAcademicTaskCards(tasks, teacherControls = false, showSubmissions = teacherControls) {
+      if (!tasks.length) {
+        return '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">Aún no hay tareas publicadas.</div>';
+      }
+      return tasks.map(task => `
+        <article class="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+            <div>
+              <span class="text-[11px] font-bold uppercase tracking-wide text-emerald-700">${escapeExamHtml(task.subjectCode)} • ${escapeExamHtml(task.subjectName)} • ${escapeExamHtml(task.semesterPeriod)}</span>
+              <h4 class="font-bold text-slate-900 mt-1">${escapeExamHtml(task.title)}</h4>
+              <p class="text-xs text-slate-600 mt-1 whitespace-pre-wrap">${escapeExamHtml(task.description || '')}</p>
+              <p class="text-[11px] text-slate-500 mt-2">Entrega ${task.taskType === 'pdf' ? 'PDF' : 'cuestionario'} • Límite: ${formatExamDate(task.dueAt)} • Valor: ${task.maxPoints} pts • Docente: ${escapeExamHtml(task.teacherName)}</p>
+            </div>
+            <span class="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">${task.submissions.length} entrega(s)</span>
+          </div>
+          ${showSubmissions ? `
+            <div class="border-t border-slate-100 pt-3 space-y-3">
+              ${task.submissions.length
+                ? task.submissions.map(submission => renderAcademicTaskSubmission(task, submission, teacherControls)).join('')
+                : '<p class="text-xs text-slate-400 italic">Aún no hay entregas.</p>'}
+            </div>
+          ` : ''}
+        </article>
+      `).join('');
+    }
+
+    function renderAcademicTaskSubmission(task, submission, teacherControls = false) {
+      const fileUrl = submission.fileUrl
+        ? `${API_BASE_URL}${submission.fileUrl}?user_id=${encodeURIComponent(state.currentUser.dbId)}`
+        : '';
+      const statusText = submission.status === 'graded'
+        ? `Calificada: ${submission.score}/${task.maxPoints} pts`
+        : submission.pendingReviewCount
+          ? `Pendiente de revisar (${submission.pendingReviewCount})`
+          : 'Pendiente de calificar';
+      return `
+        <section class="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong class="text-slate-900">${escapeExamHtml(submission.studentName || 'Tu entrega')}</strong>
+              <span class="text-slate-500"> • ${formatExamDate(submission.submittedAt)}</span>
+              ${submission.isLate ? '<span class="ml-1 rounded bg-amber-100 px-2 py-0.5 font-bold text-amber-800">Tardía</span>' : ''}
+            </div>
+            <span class="${submission.status === 'graded' ? 'text-emerald-700' : 'text-amber-700'} font-semibold">${statusText}</span>
+          </div>
+          ${submission.fileName ? `
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-slate-700">${escapeExamHtml(submission.fileName)} (${formatBytesSize(submission.fileSize || 0)})</span>
+              ${fileUrl ? `<a href="${fileUrl}" target="_blank" rel="noopener" class="rounded-lg bg-blue-700 px-2.5 py-1.5 font-bold text-white">Abrir PDF</a>` : ''}
+            </div>
+          ` : ''}
+          ${submission.note ? `<p class="text-slate-600">Comentario: ${escapeExamHtml(submission.note)}</p>` : ''}
+          ${submission.answers?.length ? `
+            <div class="space-y-2">
+              ${submission.answers.map(answer => `
+                <div class="rounded-lg bg-white p-2.5 border border-slate-200">
+                  <div class="font-semibold text-slate-800">${escapeExamHtml(answer.prompt)}</div>
+                  <div class="mt-1 whitespace-pre-wrap text-slate-700">Respuesta: ${escapeExamHtml(answer.answer)}</div>
+                  ${teacherControls && answer.correctAnswer ? `<div class="mt-1 text-emerald-700">Correcta: ${escapeExamHtml(answer.correctAnswer)}</div>` : ''}
+                  ${answer.pendingReview && teacherControls ? `
+                    <div class="mt-2 grid grid-cols-1 sm:grid-cols-[8rem_1fr] gap-2">
+                      <label class="block">
+                        <span class="block text-[11px] font-semibold text-slate-600 mb-1">Puntos (máx. ${answer.points})</span>
+                        <input id="task-open-points-${submission.id}-${answer.questionId}" type="number" min="0" max="${answer.points}" step="0.1" class="w-full rounded-lg border border-slate-300 px-2 py-1.5" />
+                      </label>
+                      <label class="block">
+                        <span class="block text-[11px] font-semibold text-slate-600 mb-1">Retroalimentación</span>
+                        <input id="task-open-feedback-${submission.id}-${answer.questionId}" maxlength="5000" class="w-full rounded-lg border border-slate-300 px-2 py-1.5" />
+                      </label>
+                    </div>
+                    <button type="button" onclick="gradeTaskOpenAnswer('${submission.id}', ${answer.questionId})" class="mt-2 rounded-lg bg-indigo-700 px-3 py-1.5 font-bold text-white cursor-pointer">Guardar calificación</button>
+                  ` : `
+                    <div class="mt-1 text-slate-600">${answer.pendingReview ? 'Pendiente de revisión docente' : `${answer.pointsAwarded ?? 0}/${answer.points} pts`}${answer.feedback ? ` • ${escapeExamHtml(answer.feedback)}` : ''}</div>
+                  `}
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+          ${teacherControls && task.taskType === 'pdf' ? `
+            <div class="grid grid-cols-1 sm:grid-cols-[8rem_1fr_auto] gap-2 items-end pt-1">
+              <label>
+                <span class="block text-[11px] font-semibold text-slate-600 mb-1">Puntos (máx. ${task.maxPoints})</span>
+                <input id="task-grade-${submission.id}" type="number" min="0" max="${task.maxPoints}" step="0.1" value="${submission.score ?? ''}" class="w-full rounded-lg border border-slate-300 px-2 py-1.5" />
+              </label>
+              <label>
+                <span class="block text-[11px] font-semibold text-slate-600 mb-1">Retroalimentación</span>
+                <input id="task-feedback-${submission.id}" maxlength="5000" value="${escapeExamHtml(submission.feedback || '')}" class="w-full rounded-lg border border-slate-300 px-2 py-1.5" />
+              </label>
+              <button type="button" onclick="gradeTaskSubmission('${submission.id}')" class="rounded-lg bg-blue-700 px-3 py-2 font-bold text-white cursor-pointer">Calificar</button>
+            </div>
+          ` : ''}
+          ${!teacherControls && submission.feedback ? `<p class="text-emerald-700">Retroalimentación: ${escapeExamHtml(submission.feedback)}</p>` : ''}
+        </section>
+      `;
+    }
+
+    function initializeTaskQuestionEditor() {
+      const container = document.getElementById('task-question-list');
+      if (!container) return;
+      state.taskQuestionCounter = 0;
+      addTaskQuestion();
+      updateTaskFormatFields();
+    }
+
+    function updateTaskFormatFields() {
+      const isQuiz = document.getElementById('task-type')?.value === 'quiz';
+      const pdfPoints = document.getElementById('task-max-points');
+      const quizBuilder = document.getElementById('task-quiz-builder');
+      document.getElementById('task-pdf-points')?.classList.toggle('hidden', isQuiz);
+      quizBuilder?.classList.toggle('hidden', !isQuiz);
+      if (pdfPoints) pdfPoints.disabled = isQuiz;
+      quizBuilder?.querySelectorAll('input, textarea, select').forEach(control => {
+        control.disabled = !isQuiz;
+      });
+    }
+
+    function addTaskQuestion() {
+      const container = document.getElementById('task-question-list');
+      if (!container) return;
+      const row = document.createElement('section');
+      row.className = 'task-question-row rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3';
+      row.innerHTML = `
+        <div class="flex items-center justify-between gap-3">
+          <span class="task-question-number font-bold text-slate-700">Pregunta ${state.taskQuestionCounter + 1}</span>
+          <button type="button" onclick="this.closest('.task-question-row').remove(); renumberTaskQuestions();" class="text-xs text-red-600 font-semibold cursor-pointer">Quitar</button>
+        </div>
+        <label class="block">
+          <span class="block font-semibold text-slate-700 mb-1">Pregunta *</span>
+          <textarea class="task-question-prompt w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" maxlength="2000" rows="2" required></textarea>
+        </label>
+        <div class="grid grid-cols-2 gap-3">
+          <label>
+            <span class="block font-semibold text-slate-700 mb-1">Tipo</span>
+            <select class="task-question-type w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" onchange="updateTaskQuestionOptions(this)">
+              <option value="multiple_choice">Opción múltiple</option>
+              <option value="true_false">Verdadero / falso</option>
+              <option value="open_response">Respuesta abierta</option>
+            </select>
+          </label>
+          <label>
+            <span class="block font-semibold text-slate-700 mb-1">Puntos</span>
+            <input class="task-question-points w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" type="number" min="0.1" step="0.1" required value="1" />
+          </label>
+        </div>
+        <div class="task-question-options space-y-2"></div>
+      `;
+      state.taskQuestionCounter += 1;
+      container.appendChild(row);
+      updateTaskQuestionOptions(row.querySelector('.task-question-type'));
+    }
+
+    function updateTaskQuestionOptions(select) {
+      const container = select.closest('.task-question-row').querySelector('.task-question-options');
+      if (select.value === 'open_response') {
+        container.innerHTML = '<p class="rounded-lg border border-indigo-100 bg-indigo-50 p-3 text-xs text-indigo-800">La respuesta abierta se calificará manualmente.</p>';
+        return;
+      }
+      if (select.value === 'true_false') {
+        container.innerHTML = `
+          <label class="block">
+            <span class="block font-semibold text-slate-700 mb-1">Respuesta correcta</span>
+            <select class="task-question-correct w-full px-3 py-2 bg-white border border-slate-300 rounded-xl">
+              <option value="0">Verdadero</option>
+              <option value="1">Falso</option>
+            </select>
+          </label>
+        `;
+        return;
+      }
+      container.innerHTML = `
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          ${[0, 1, 2, 3].map(index => `
+            <label>
+              <span class="block text-[11px] font-semibold text-slate-600 mb-1">Opción ${index + 1}${index < 2 ? ' *' : ''}</span>
+              <input class="task-question-option w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" data-option-index="${index}" type="text" ${index < 2 ? 'required' : ''} oninput="refreshTaskCorrectOptions(this)" />
+            </label>
+          `).join('')}
+        </div>
+        <label class="block">
+          <span class="block font-semibold text-slate-700 mb-1">Respuesta correcta</span>
+          <select class="task-question-correct w-full px-3 py-2 bg-white border border-slate-300 rounded-xl" required></select>
+        </label>
+      `;
+      refreshTaskCorrectOptions(container.querySelector('.task-question-option'));
+    }
+
+    function refreshTaskCorrectOptions(input) {
+      const row = input.closest('.task-question-row');
+      const correct = row.querySelector('.task-question-correct');
+      const previous = Number(correct.value);
+      const available = [...row.querySelectorAll('.task-question-option')]
+        .map((option, index) => ({ index, label: option.value.trim() }))
+        .filter(option => option.label);
+      correct.replaceChildren();
+      available.forEach(item => {
+        const option = document.createElement('option');
+        option.value = String(item.index);
+        option.textContent = item.label;
+        correct.appendChild(option);
+      });
+      if (available.some(item => item.index === previous)) correct.value = String(previous);
+    }
+
+    function renumberTaskQuestions() {
+      document.querySelectorAll('#task-question-list .task-question-row').forEach((row, index) => {
+        row.querySelector('.task-question-number').textContent = `Pregunta ${index + 1}`;
+      });
+    }
+
+    function collectTaskQuestions() {
+      return [...document.querySelectorAll('#task-question-list .task-question-row')].map(row => {
+        const questionType = row.querySelector('.task-question-type').value;
+        const question = {
+          question_type: questionType,
+          prompt: row.querySelector('.task-question-prompt').value.trim(),
+          points: Number(row.querySelector('.task-question-points').value),
+          options: [],
+          correct_index: null
+        };
+        if (questionType === 'true_false') {
+          question.options = ['Verdadero', 'Falso'];
+          question.correct_index = Number(row.querySelector('.task-question-correct').value);
+        } else if (questionType === 'multiple_choice') {
+          const optionInputs = [...row.querySelectorAll('.task-question-option')];
+          question.options = optionInputs.map(option => option.value.trim()).filter(Boolean);
+          const selectedIndex = Number(row.querySelector('.task-question-correct').value);
+          question.correct_index = optionInputs.slice(0, selectedIndex)
+            .filter(option => option.value.trim()).length;
+        }
+        return question;
+      });
+    }
+
+    async function handleCreateAssignment(event) {
+      event.preventDefault();
+      const [subjectId, semesterPeriod] = document.getElementById('task-target').value.split('|');
+      const taskType = document.getElementById('task-type').value;
+      const dueInput = document.getElementById('task-due-at').value;
+      if (!dueInput || Number.isNaN(new Date(dueInput).getTime())) {
+        showToast('Indica una fecha y hora límite válidas.', 'warning');
+        return;
+      }
+      const payload = {
+        teacher_id: Number(state.currentUser.dbId),
+        subject_id: Number(subjectId),
+        semester_period: semesterPeriod,
+        title: document.getElementById('task-title').value.trim(),
+        description: document.getElementById('task-description').value.trim(),
+        task_type: taskType,
+        due_at: new Date(dueInput).toISOString(),
+        questions: taskType === 'quiz' ? collectTaskQuestions() : []
+      };
+      if (taskType === 'pdf') payload.max_points = Number(document.getElementById('task-max-points').value);
+
+      try {
+        await apiRequest('tasks', { method: 'POST', body: JSON.stringify(payload) });
+        await loadTasksForUser();
+        renderActiveTab();
+        showToast('Tarea publicada. Los alumnos podrán entregarla hasta la fecha límite y las entregas posteriores se marcarán tardías.');
+      } catch (error) {
+        console.error('Error al crear tarea:', error);
+        showToast(error.message, 'warning');
+      }
+    }
+
+    async function gradeTaskSubmission(submissionId) {
+      const pointsInput = document.getElementById(`task-grade-${submissionId}`);
+      const feedbackInput = document.getElementById(`task-feedback-${submissionId}`);
+      if (!pointsInput?.value.trim()) {
+        showToast('Indica los puntos obtenidos en la entrega.', 'warning');
+        return;
+      }
+      try {
+        await apiRequest(`tasks/submissions/${encodeURIComponent(submissionId)}/grade`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            teacher_id: Number(state.currentUser.dbId),
+            points: Number(pointsInput.value),
+            feedback: feedbackInput?.value.trim() || ''
+          })
+        });
+        await loadTasksForUser();
+        renderActiveTab();
+        showToast('Entrega calificada.');
+      } catch (error) {
+        console.error('Error al calificar entrega:', error);
+        showToast(error.message, 'warning');
+      }
+    }
+
+    async function gradeTaskOpenAnswer(submissionId, questionId) {
+      const pointsInput = document.getElementById(`task-open-points-${submissionId}-${questionId}`);
+      const feedbackInput = document.getElementById(`task-open-feedback-${submissionId}-${questionId}`);
+      if (!pointsInput?.value.trim()) {
+        showToast('Indica los puntos obtenidos en la respuesta abierta.', 'warning');
+        return;
+      }
+      try {
+        const result = await apiRequest(
+          `tasks/submissions/${encodeURIComponent(submissionId)}/answers/${questionId}/grade`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              teacher_id: Number(state.currentUser.dbId),
+              points: Number(pointsInput.value),
+              feedback: feedbackInput?.value.trim() || ''
+            })
+          }
+        );
+        await loadTasksForUser();
+        renderActiveTab();
+        showToast(result.status === 'graded'
+          ? `Cuestionario calificado: ${result.score}/${result.maxPoints} puntos.`
+          : 'Calificación guardada; quedan respuestas abiertas pendientes.');
+      } catch (error) {
+        console.error('Error al calificar respuesta abierta:', error);
+        showToast(error.message, 'warning');
+      }
     }
 
     function renderMaestroCalificar() {
@@ -3235,7 +3638,7 @@
       const avg = grades.length
         ? (grades.reduce((sum, grade) => sum + grade, 0) / grades.length).toFixed(1)
         : '—';
-      const pendingTasks = state.assignments.filter(t => mySubjects.some(s => s.id === t.subjectId) && !t.submissions.some(sub => sub.studentId === studentId)).length;
+      const pendingTasks = state.tasks.filter(task => task.submissions.length === 0).length;
       const examAlerts = state.exams.filter(exam =>
         exam.status === 'published' &&
         Date.parse(exam.closesAt) >= Date.now() &&
@@ -3283,7 +3686,7 @@
             <h3 class="font-bold text-slate-900 mb-3">Mis Asignaturas Inscritas</h3>
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               ${mySubjects.map(sub => {
-                const subTasks = state.assignments.filter(t => t.subjectId === sub.id);
+                const subTasks = state.tasks.filter(task => String(task.subjectId) === sub.id);
                 return `
                   <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between">
                     <div>
@@ -3606,7 +4009,7 @@
       }
     }
 
-    function renderAlumnoTareas() {
+    function renderLegacyAlumnoTareas() {
       const studentId = state.currentUser.id;
       const mySubIds = state.enrollments.filter(e => e.studentId === studentId).map(e => e.subjectId);
       const myTasks = state.assignments.filter(t => mySubIds.includes(t.subjectId));
@@ -3679,7 +4082,7 @@
                     ${mySub.feedback ? `<div class="text-emerald-700 font-medium pt-1">Comentario del docente: ${mySub.feedback}</div>` : ''}
                   </div>
                 ` : `
-                  <form onsubmit="submitStudentTask(event, '${task.id}')" class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3 text-xs">
+                  <form onsubmit="submitLegacyStudentTask(event, '${task.id}')" class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3 text-xs">
                     <div class="font-bold text-slate-800 flex items-center justify-between">
                       <span><i class="fa-solid fa-cloud-arrow-up text-blue-700 mr-1.5"></i>Subir Documento de Entrega</span>
                       <span class="text-[11px] font-normal text-slate-500">PDF, Word, Imagen o Presentación</span>
@@ -3708,6 +4111,149 @@
           }).join('')}
         </div>
       `;
+    }
+
+    function renderAlumnoTareas() {
+      if (!state.tasks.length) {
+        return '<div class="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">No tienes tareas asignadas en tus materias.</div>';
+      }
+      return `
+        <div class="space-y-4">
+          ${state.tasks.map(task => {
+            const submission = task.submissions[0];
+            const isPastDeadline = Date.now() > Date.parse(task.dueAt);
+            return `
+              <article class="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+                <header class="flex flex-col sm:flex-row sm:items-start justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div>
+                    <span class="text-xs font-bold text-sky-700">${escapeExamHtml(task.subjectName)} • ${escapeExamHtml(task.teacherName)} • ${escapeExamHtml(task.semesterPeriod)}</span>
+                    <h3 class="font-bold text-slate-900 text-base mt-1">${escapeExamHtml(task.title)}</h3>
+                    <p class="text-xs text-slate-600 mt-1 whitespace-pre-wrap">${escapeExamHtml(task.description || '')}</p>
+                    <p class="text-[11px] text-slate-500 mt-2">Entrega: ${task.taskType === 'pdf' ? 'PDF' : 'cuestionario'} • Fecha límite: <strong>${formatExamDate(task.dueAt)}</strong> • Valor: ${task.maxPoints} pts</p>
+                  </div>
+                  <span class="rounded-full px-3 py-1 text-xs font-bold w-fit ${submission ? (submission.status === 'graded' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800') : 'bg-amber-100 text-amber-800'}">
+                    ${submission
+                      ? submission.status === 'graded'
+                        ? `Calificada: ${submission.score}/${task.maxPoints}`
+                        : submission.pendingReviewCount
+                          ? 'Pendiente de revisión docente'
+                          : 'Entregada; pendiente de calificar'
+                      : 'Pendiente de entrega'}
+                  </span>
+                </header>
+                ${submission
+                  ? renderAcademicTaskSubmission(task, submission, false)
+                  : `
+                    ${isPastDeadline ? '<p class="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">La fecha límite venció. La plataforma aún acepta la entrega y la marcará como tardía.</p>' : ''}
+                    ${task.taskType === 'pdf' ? `
+                      <form onsubmit="submitStudentTask(event, '${task.id}')" class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+                        <label class="block text-xs">
+                          <span class="block font-semibold text-slate-700 mb-1">Selecciona tu archivo PDF (máximo 500 MB) *</span>
+                          <input id="task-file-${task.id}" type="file" required accept=".pdf,application/pdf" class="block w-full rounded-lg border border-slate-300 bg-white p-2 text-xs" />
+                        </label>
+                        <label class="block text-xs">
+                          <span class="block font-semibold text-slate-700 mb-1">Comentario (opcional)</span>
+                          <input id="task-note-${task.id}" type="text" maxlength="1000" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2" />
+                        </label>
+                        <button type="submit" class="rounded-xl bg-blue-700 px-4 py-2 text-xs font-bold text-white cursor-pointer">Entregar PDF</button>
+                      </form>
+                    ` : `
+                      <form onsubmit="submitStudentTaskQuiz(event, '${task.id}')" class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-4">
+                        ${task.questions.map((question, index) => `
+                          <fieldset class="rounded-lg border border-slate-200 bg-white p-3">
+                            <legend class="px-1 text-xs font-bold text-slate-800">${index + 1}. ${escapeExamHtml(question.prompt)} <span class="font-normal text-slate-500">(${question.points} pts)</span></legend>
+                            ${question.questionType === 'open_response' ? `
+                              <textarea id="task-answer-${task.id}-${question.id}" required maxlength="10000" rows="4" class="mt-2 w-full rounded-lg border border-slate-300 p-2 text-xs" placeholder="Escribe tu respuesta"></textarea>
+                            ` : `
+                              <div class="mt-2 space-y-2">
+                                ${question.options.map((option, optionIndex) => `
+                                  <label class="flex items-start gap-2 text-xs text-slate-700">
+                                    <input type="radio" name="task-question-${task.id}-${question.id}" value="${optionIndex}" required class="mt-0.5 accent-blue-700" />
+                                    <span>${escapeExamHtml(option)}</span>
+                                  </label>
+                                `).join('')}
+                              </div>
+                            `}
+                          </fieldset>
+                        `).join('')}
+                        <button type="submit" class="rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white cursor-pointer">Enviar cuestionario</button>
+                      </form>
+                    `}
+                  `}
+              </article>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    async function submitStudentTask(event, taskId) {
+      event.preventDefault();
+      const task = state.tasks.find(item => item.id === taskId);
+      const fileInput = document.getElementById(`task-file-${taskId}`);
+      const file = fileInput?.files?.[0];
+      if (!task || !file) {
+        showToast('Selecciona el PDF que deseas entregar.', 'warning');
+        return;
+      }
+      if (file.size > 500 * 1024 * 1024) {
+        showToast('El PDF supera el límite de 500 MB.', 'warning');
+        return;
+      }
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('student_id', state.currentUser.dbId);
+      formData.append('note', document.getElementById(`task-note-${taskId}`).value.trim());
+      try {
+        const submission = await apiRequest(`tasks/${encodeURIComponent(taskId)}/submissions/pdf`, {
+          method: 'POST',
+          body: formData
+        });
+        await loadTasksForUser();
+        renderActiveTab();
+        showToast(submission.isLate ? 'PDF entregado y marcado como tardío.' : 'PDF entregado correctamente.');
+      } catch (error) {
+        console.error('Error al entregar PDF:', error);
+        showToast(error.message, 'warning');
+      }
+    }
+
+    async function submitStudentTaskQuiz(event, taskId) {
+      event.preventDefault();
+      const task = state.tasks.find(item => item.id === taskId);
+      if (!task) return;
+      const answers = task.questions.map(question => {
+        if (question.questionType === 'open_response') {
+          return {
+            question_id: question.id,
+            answer_text: document.getElementById(`task-answer-${taskId}-${question.id}`).value.trim()
+          };
+        }
+        const selected = document.querySelector(`input[name="task-question-${taskId}-${question.id}"]:checked`);
+        return {
+          question_id: question.id,
+          answer_index: selected ? Number(selected.value) : null
+        };
+      });
+      try {
+        const submission = await apiRequest(`tasks/${encodeURIComponent(taskId)}/submissions/quiz`, {
+          method: 'POST',
+          body: JSON.stringify({
+            student_id: Number(state.currentUser.dbId),
+            answers
+          })
+        });
+        await loadTasksForUser();
+        renderActiveTab();
+        if (submission.pendingReviewCount) {
+          showToast('Cuestionario entregado. Las preguntas abiertas quedan pendientes de revisión docente.', 'warning');
+        } else {
+          showToast(`Cuestionario calificado automáticamente: ${submission.score}/${submission.maxPoints} puntos.`);
+        }
+      } catch (error) {
+        console.error('Error al entregar cuestionario:', error);
+        showToast(error.message, 'warning');
+      }
     }
 
     function updateSelectedStudentFileLabel(taskId, input) {
@@ -3810,7 +4356,7 @@
       showToast(`Descargando "${mat.name}"...`);
     }
 
-    function submitStudentTask(e, taskId) {
+    function submitLegacyStudentTask(e, taskId) {
       e.preventDefault();
       const task = state.assignments.find(t => t.id === taskId);
       const fileInput = document.getElementById(`file-input-${taskId}`);
@@ -4482,7 +5028,7 @@
         { id: 'alumnos', label: `Alumnos (${state.students.length})`, icon: 'fa-solid fa-user-graduate' },
         { id: 'materias', label: `Maestros y Materias (${state.subjects.length})`, icon: 'fa-solid fa-chalkboard-user' },
         { id: 'calificaciones', label: `Calificaciones y Asistencia (${state.enrollments.length})`, icon: 'fa-solid fa-file-signature' },
-        { id: 'tareas', label: `Tareas y Entregas (${state.assignments.length})`, icon: 'fa-solid fa-list-check' },
+        { id: 'tareas', label: `Tareas y Entregas (${state.assignments.length + state.tasks.length})`, icon: 'fa-solid fa-list-check' },
         { id: 'anuncios', label: `Anuncios (${state.notices.length})`, icon: 'fa-solid fa-bullhorn' },
         { id: 'tramites', label: `Trámites (${state.tramites.length})`, icon: 'fa-solid fa-stamp' }
       ];
@@ -4588,22 +5134,31 @@
         `;
       } else if (sec === 'tareas') {
         bodyHtml = `
-          <div class="space-y-3">
-            ${state.assignments.map(t => {
-              const sub = getSubjectById(t.subjectId);
-              return `
-                <div class="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                  <div>
-                    <div class="font-bold text-slate-900 text-sm">${t.title}</div>
-                    <div class="text-slate-500">${sub.name} (${sub.grupo}) • Límite: ${t.dueDate} • Entregas: ${t.submissions.length}</div>
-                  </div>
-                  <div class="flex gap-2 shrink-0">
-                    <button onclick="openSoporteEditTaskModal('${t.id}')" class="px-3 py-1.5 bg-purple-600 text-white rounded-lg font-semibold cursor-pointer">Editar Tarea</button>
-                    <button onclick="soporteDeleteTask('${t.id}')" class="px-3 py-1.5 bg-red-600 text-white rounded-lg font-semibold cursor-pointer">Eliminar</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+          <div class="space-y-4">
+            <section>
+              <h3 class="font-bold text-slate-900 mb-3">Tareas persistentes y entregas</h3>
+              ${renderAcademicTaskCards(state.tasks, false, true)}
+            </section>
+            ${state.assignments.length ? `
+              <section class="space-y-3">
+                <h3 class="font-bold text-slate-900">Tareas del formato anterior</h3>
+                ${state.assignments.map(t => {
+                  const sub = getSubjectById(t.subjectId);
+                  return `
+                    <div class="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                      <div>
+                        <div class="font-bold text-slate-900 text-sm">${escapeExamHtml(t.title)}</div>
+                        <div class="text-slate-500">${escapeExamHtml(sub?.name || 'Materia')} • Límite: ${escapeExamHtml(t.dueDate)} • Entregas: ${t.submissions?.length || 0}</div>
+                      </div>
+                      <div class="flex gap-2 shrink-0">
+                        <button onclick="openSoporteEditTaskModal('${t.id}')" class="px-3 py-1.5 bg-purple-600 text-white rounded-lg font-semibold cursor-pointer">Editar Tarea</button>
+                        <button onclick="soporteDeleteTask('${t.id}')" class="px-3 py-1.5 bg-red-600 text-white rounded-lg font-semibold cursor-pointer">Eliminar</button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </section>
+            ` : ''}
           </div>
         `;
       } else if (sec === 'anuncios') {
@@ -4971,6 +5526,7 @@
         subjects: state.subjects,
         enrollments: state.enrollments,
         assignments: state.assignments,
+        tasks: state.tasks,
         libraryBooks: state.libraryBooks,
         tramites: state.tramites,
         notices: state.notices
